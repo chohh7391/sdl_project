@@ -94,3 +94,41 @@ def cosine_times(length, points, peak_speed):
         return [0.0] * max(points, 1)
     total = math.pi * length / (2.0 * peak_speed)
     return [total * math.acos(1.0 - 2.0 * k / (points - 1)) / math.pi for k in range(points)]
+
+
+def solve_ik(model, data, fid, q_seed, target, iterations=400):
+    """Joints putting wrist3 at `target` (a pinocchio SE3 in base_link), from q_seed; None if it fails."""
+    import pinocchio as pin
+    idx = [model.joints[model.getJointId(j)].idx_q for j in JOINTS]
+    vdx = [model.joints[model.getJointId(j)].idx_v for j in JOINTS]
+    qa = np.array(q_seed, float)
+    for _ in range(iterations):
+        q, T = fk(model, data, fid, qa)
+        err = pin.log6(T.actInv(target)).vector
+        if np.linalg.norm(err) < 1e-6:
+            lo, hi = model.lowerPositionLimit[idx], model.upperPositionLimit[idx]
+            return list(qa) if not ((qa < lo).any() or (qa > hi).any()) else None
+        J = pin.computeFrameJacobian(model, data, q, fid, pin.LOCAL)[:, vdx]
+        step = J.T @ np.linalg.solve(J @ J.T + 1e-6 * np.eye(6), err)
+        qa = qa + np.clip(step, -0.2, 0.2)
+    return None
+
+
+def through(model, data, fid, q0, positions, step=0.002, min_j5=0.1, max_joint_step=0.03):
+    """Joint path carrying wrist3 from its pose at q0 through `positions` (base frame), attitude held.
+
+    Each leg is a straight line (straight_line), so a polygon of short legs follows a curve.
+    Returns (path, length [m]).
+    """
+    _, T0 = fk(model, data, fid, q0)
+    here = np.array(T0.translation)
+    path, length = [list(q0)], 0.0
+    for p in positions:
+        delta = np.asarray(p, float) - here
+        if np.linalg.norm(delta) < 1e-6:
+            continue
+        leg = straight_line(model, data, fid, path[-1], delta, step, min_j5, max_joint_step)
+        path.extend(leg[1:])
+        length += float(np.linalg.norm(delta))
+        here = np.asarray(p, float)
+    return path, length

@@ -27,12 +27,16 @@ a plate on the robot's side). The drawn body is oriented by the UNFOLDED
 heading the offset is applied in. Without markers it falls back to the pose,
 and says the bearing is then only known modulo 180 deg.
 
-Default topics:
-  beaker1  /perception/object_pose/held_beaker   the beaker that is held and
-           poured: the pouring controller reads its marker from this topic
-           (pouring_controller.yaml vessel_pose_topic), so the table publishes the
-           source beaker's tag there and one pose node serves both
+Default topics, the first one something publishes (checked for 2 s):
+  beaker1  /perception/object_pose/beaker1       its own name, as round two's three-beaker
+                                                 table publishes it (three_beakers.yaml)
+           /perception/object_pose/held_beaker   the two-beaker cell's table
+                                                 (pour_beakers.yaml), which publishes the
+           held and poured beaker there for the pouring controller (pouring_controller.yaml
+           vessel_pose_topic). With the three-beaker table held_beaker is held_vessel_relay's
+           copy of the run's source, so the own name has to win.
   beaker2  /perception/object_pose/beaker2
+  beaker3  /perception/object_pose/beaker3       (three_beakers.yaml)
 
 A vessel is reported only if it gave --min-samples poses within --seconds, all
 within --max-spread-mm of their median, in base_link. Anything else exits 1 and
@@ -73,10 +77,19 @@ VISIBILITY_TOPIC = "/perception/object_visibility"
 #: A visibility snapshot older than this says nothing about the pose just in.
 VISIBILITY_FRESH_S = 0.5
 
+#: Candidate topics per vessel, the first one something publishes wins. Two
+#: tables name beaker1 differently: pour_beakers.yaml (the two-beaker cell)
+#: publishes it as held_beaker, where the pouring controller reads it;
+#: three_beakers.yaml (round two) publishes every beaker under its own name and
+#: held_vessel_relay forwards the run's source to held_beaker -- which must not
+#: be read as beaker1 then. So a vessel's own topic comes first.
 DEFAULT_TOPICS = {
-    "beaker1": "/perception/object_pose/held_beaker",
-    "beaker2": "/perception/object_pose/beaker2",
+    "beaker1": ["/perception/object_pose/beaker1", "/perception/object_pose/held_beaker"],
+    "beaker2": ["/perception/object_pose/beaker2"],
+    "beaker3": ["/perception/object_pose/beaker3"],
 }
+#: How long to wait for the graph to show who publishes what.
+DISCOVERY_S = 2.0
 FRAME = "base_link"
 DISCOVERY_S = 6.0
 
@@ -125,16 +138,30 @@ def main():
                     help="with --camera: the decode margin that camera must have")
     a = ap.parse_args()
 
-    topics = {}
+    given = {}
     for item in a.vessels:
         name, _, topic = item.partition("=")
-        topic = topic or DEFAULT_TOPICS.get(name)
-        if not topic:
+        if not topic and name not in DEFAULT_TOPICS:
             ap.error("no default topic for %r; give it as %s=/topic" % (name, name))
-        topics[name] = topic
+        given[name] = topic
 
     rclpy.init()
     node = rclpy.create_node("measure_vessels")
+    topics = {}
+    end = time.monotonic() + DISCOVERY_S
+    for name, topic in given.items():
+        if topic:
+            topics[name] = topic
+            continue
+        candidates = DEFAULT_TOPICS[name]
+        while True:
+            published = [t for t in candidates if node.count_publishers(t) > 0]
+            if published or time.monotonic() > end:
+                break
+            time.sleep(0.05)
+        topics[name] = published[0] if published else candidates[0]
+        print("%s: %s%s" % (name, topics[name], "" if published else " (nothing publishes it yet)"),
+              file=sys.stderr)
     samples = {name: [] for name in topics}
     frames = {name: set() for name in topics}
     qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)

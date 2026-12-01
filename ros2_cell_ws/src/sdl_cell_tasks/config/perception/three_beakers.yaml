@@ -1,0 +1,63 @@
+# Round two's three beakers (Access-2026-51865, the tool-change workflow):
+# "transfer from D to E, then stir E", D and E drawn from beaker1/2/3 per run,
+# the third an obstacle. Each stands on a tag mount (hardware/tag_mount): the
+# 70 mm tag36h11 on a plate 110 mm from the pad centre, as in pour_beakers.yaml,
+# whose beaker1/beaker2 are the same tags 0 and 1; beaker3 is tag 2.
+#
+# Unlike pour_beakers.yaml, every beaker publishes under its OWN name,
+# beaker1 included. The pour controller reads the held vessel from
+# /perception/object_pose/held_beaker; held_vessel_relay republishes the run's
+# D there (ros2 param set /held_vessel_relay source beaker1).
+display:
+  camera_labels: [side_1, side_2]
+  ghost_after_sec: 0
+  draw_tags: true
+objects:
+  - name: beaker1
+    tag_id: 0
+    tag_size: 0.070
+    topic: /perception/object_pose/beaker1
+    hold_unseen: true
+    grasp_offset:
+      position: [0.0, -0.110, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+    top_down_yaw: true
+    yaw_axis: [1.0, 0.0, 0.0]
+    shape:
+      type: mesh
+      resource: package://sdl_cell_tasks/meshes/beaker.stl
+      size: [0.050, 0.050, 0.070]
+      origin: [0.0, 0.0, 0.035]
+      color: [0.2, 0.7, 1.0, 0.65]
+  - name: beaker2
+    tag_id: 1
+    tag_size: 0.070
+    topic: /perception/object_pose/beaker2
+    hold_unseen: true
+    grasp_offset:
+      position: [0.0, -0.110, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+    top_down_yaw: true
+    yaw_axis: [1.0, 0.0, 0.0]
+    shape:
+      type: mesh
+      resource: package://sdl_cell_tasks/meshes/beaker.stl
+      size: [0.050, 0.050, 0.070]
+      origin: [0.0, 0.0, 0.035]
+      color: [1.0, 0.6, 0.2, 0.65]
+  - name: beaker3
+    tag_id: 2
+    tag_size: 0.070
+    topic: /perception/object_pose/beaker3
+    hold_unseen: true
+    grasp_offset:
+      position: [0.0, -0.110, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+    top_down_yaw: true
+    yaw_axis: [1.0, 0.0, 0.0]
+    shape:
+      type: mesh
+      resource: package://sdl_cell_tasks/meshes/beaker.stl
+      size: [0.050, 0.050, 0.070]
+      origin: [0.0, 0.0, 0.035]
+      color: [0.5, 0.9, 0.3, 0.65]

@@ -68,6 +68,7 @@ setup(
         'console_scripts': [
             'fr5_pour_client = sdl_cell_tasks.tools.pour_client:main',
             'scale_relay = sdl_cell_tasks.tools.scale_relay:main',
+            'held_vessel_relay = sdl_cell_tasks.tools.held_vessel_relay:main',
         ],
     },
 )
