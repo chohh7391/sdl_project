@@ -1,0 +1,28 @@
+# The FR5 for the tool-change bench (TOOL_CHANGE.md): the core's real bringup
+# (cho_robot_project fr5-tool-changer) with the AG-95 on its own USB-RS485 line
+# and the Magbot's digital outputs on. Pass it as config_file:= to
+# cho_bringup_fr5 bringup_real_robot / bringup_real_moveit. Keys are the core's
+# config/real/fr5.config.yaml's; only what differs from it is commented.
+fr5:
+  robot_ip: 192.168.58.2
+  tool: 0
+  user: 0
+  ee_name: wrist3_link
+  gripper: ag95
+  gripper_config:
+    # The AG-95 is wired to this PC, not to the robot's end-effector bus: the
+    # cable that ran to the robot's connector was what struck the bench.
+    connection: usb
+    # Fill in: ls -l /dev/serial/by-id/  (the adapter's entry, not /dev/ttyUSB*,
+    # which swaps with the scale's adapter).
+    port: ''
+    baud: 115200
+    slave_id: 1
+    speed_percent: 30
+    # 60 %: the force the pour series held glass with (2026-10-05).
+    force_percent: 60
+    percent_at_closed: 0
+    percent_at_open: 100
+  # The Magbot: lock and release pulses on control-box DO0 / DO1 (tool_rack.yaml).
+  tool_io: true
+  controller_name: joint_space_position_controller

@@ -1,0 +1,9 @@
+# Taught by tool_change.py teach; joints in rad (j1..j6), approach in m, base frame.
+# Magbot wiring (manual 4-3): white = ON (lock) on DO0, green = OFF (release) on
+# DO1; check them on the pendant's IO page and correct here if the cell differs.
+lock_do: 0
+release_do: 1
+pulse_s: 0.2
+settle_s: 0.5
+# Taught at the rack: ag95 (the AG-95) and stir_rod (the 3D-printed rod tool).
+slots: {}
