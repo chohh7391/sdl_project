@@ -11,30 +11,36 @@
 NUC에서 제어 PC로 넘어가는 것은 pose, visibility, TF뿐이다. 이미지는 넘어가지 않는다: DDS는
 구독자가 있는 기기에만 토픽을 보낸다. 그러니 **카메라 영상 보기(RViz 카메라 패널)는 NUC에서**만 한다.
 
-## 1. NUC 설치 (한 번)
+## 1. 설치 (한 번) — 2026-12-01 PN64(ASUS, Ubuntu 22.04.5, ROS 2 Humble)로 한 그대로
 
-1. Ubuntu 22.04 + ROS 2 Humble. 카메라 드라이버와 검출기:
+1. PN64에서 고정 IP와 SSH만 직접 한다(따옴표 없이, 이더넷 이름은 `nmcli dev`로 확인; PN64는 `enp2s0`):
    ```bash
-   sudo apt install ros-humble-realsense2-camera ros-humble-realsense2-description \
-     ros-humble-depthai-ros ros-humble-apriltag-ros ros-humble-image-proc python3-yaml
+   sudo apt install -y openssh-server chrony
+   sudo nmcli con add type ethernet ifname enp2s0 con-name laptop-link ipv4.method manual ipv4.addresses 10.10.0.2/24 ipv4.never-default yes ipv6.method link-local
+   sudo nmcli con up laptop-link
    ```
-   (core의 `docs/installation.md`가 기준이다. 빠진 것은 `rosdep install --from-paths src -i -y`.)
-2. 이 노트북의 두 저장소를 그대로 옮긴다(같은 커밋):
-   - `~/ros2_ws/src/cho_robot_project` (브랜치 `fr5-tool-changer`)
-   - `~/sdl_ws/src/sdl_project` (적어도 `ros2_cell_ws/`)
-3. 인식에 필요한 패키지만 빌드한다(컨트롤러·MoveIt은 필요 없다):
+   노트북 쪽은 `nuc-link` 프로필(USB 어댑터, `10.10.0.1/24`). 노트북에서 `ssh-copy-id home@10.10.0.2`.
+2. 나머지 root 작업은 스크립트 두 개(노트북에서, 각각 비밀번호 한 번):
    ```bash
-   cd ~/ros2_ws && source /opt/ros/humble/setup.bash
-   colcon build --symlink-install --packages-select \
-     cho_interfaces cho_robot_config cho_bringup_common cho_description_fr5 cho_bringup_fr5 \
-     cho_object_pose cho_realsense cho_oak cho_camera_calibration
-   source install/setup.bash
-   cd ~/sdl_ws/src/sdl_project/ros2_cell_ws
-   colcon build --symlink-install --base-paths src --packages-select sdl_cell_interfaces sdl_cell_bringup sdl_cell_tasks
+   ssh -t home@10.10.0.2 sudo bash pn64_setup.sh     # 카메라 드라이버·apriltag·image_proc, OAK 권한, hostname pn64, chrony(노트북 시계)
+   sudo bash ~/sdl_ws/src/sdl_project/scripts/real_cell/laptop_setup.sh   # 노트북 hostname home, chrony 시간 서버
    ```
-   빠진 의존성이 있으면 colcon이 패키지 이름을 알려 준다. 그것만 `--packages-select`에 더한다.
-4. 카메라 시리얼(`side_2_serial`, `wrist_serial`)이 바뀌었으면 launch 인자로 준다. 기본값은
-   노트북에서 쓰던 `_332322072253`(side_2), `_844212070094`(wrist)이다.
+3. 소스는 노트북에서 rsync로 옮기고(`~/ros2_ws/src/cho_robot_project`, `~/sdl_ws/src/sdl_project/ros2_cell_ws`;
+   각 폴더의 `COPIED_FROM`이 커밋), **인식 패키지만 심볼릭 링크로 모은 `~/perception_ws`** 에서 빌드한다.
+   `~/ros2_ws`에서 `--packages-select`로 빌드하면 `cho_bringup_fr5`가 컨트롤러 패키지(실행 의존)를 요구해 실패한다.
+   ```bash
+   mkdir -p ~/perception_ws/src && cd ~/perception_ws/src
+   C=~/ros2_ws/src/cho_robot_project; L=~/sdl_ws/src/sdl_project/ros2_cell_ws/src
+   for p in cho_interfaces cho_robot_config cho_bringup/cho_bringup_common cho_description/cho_description_fr5 \
+            cho_bringup/cho_bringup_fr5 cho_perception/cho_object_pose cho_sensor/cho_realsense cho_sensor/cho_oak \
+            cho_sensor/cho_camera_calibration; do ln -s $C/$p .; done
+   for p in sdl_cell_interfaces sdl_cell_bringup sdl_cell_tasks; do ln -s $L/$p .; done
+   cd ~/perception_ws && source /opt/ros/humble/setup.bash
+   colcon build --symlink-install --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+   ```
+   실행할 때는 `source ~/perception_ws/install/setup.bash`.
+4. 카메라 시리얼(`side_2_serial`, `wrist_serial`)이 바뀌었으면 launch 인자로 준다. 기본값은 노트북에서 쓰던
+   `_332322072253`(side_2), `_844212070094`(wrist)이다.
 
 ## 2. 네트워크와 DDS
 
@@ -71,7 +77,7 @@ wrist 카메라가 본 태그를 base 좌표로 옮기려면, NUC의 pose 노드
 
 NUC:
 ```bash
-source ~/sdl_ws/src/sdl_project/ros2_cell_ws/install/setup.bash
+source ~/perception_ws/install/setup.bash
 ros2 launch sdl_cell_bringup perception_nuc.launch.py                       # beaker1/2/3 세 비커
 ros2 launch sdl_cell_bringup perception_nuc.launch.py objects_config:=$(ros2 pkg prefix --share sdl_cell_tasks)/config/perception/pour_beakers.yaml   # 예전 두 비커 셀
 ```

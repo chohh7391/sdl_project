@@ -20,6 +20,13 @@ panels) on this machine. The object pose node needs the ARM's TF from the contro
 PC (robot_state_publisher there), at the image's time, to place what the wrist
 camera sees: both clocks must agree, which is chrony's job (PERCEPTION_NUC.md).
 Nothing here publishes the arm's TF; never start a robot bringup on this machine.
+
+The D435s need a USB 3 link (d435_profile 848x480x30, d435_stream both, the two-beaker
+cell's settings). Measured on the PN64 2026-12-01: both D435s enumerated at USB 2.1 on
+USB 3 ports, listed infra1 848x480 at up to 10 Hz, and delivered NO frames in any mode
+(848x480x10, 640x480x15, 480x270x30, one camera alone, and librealsense's own
+rs-hello-realsense / rs-record without ROS): "Frames didn't arrive within 5 seconds".
+d435_profile / d435_stream stay as arguments for a camera that does stream on USB 2.
 """
 
 import os
@@ -58,6 +65,10 @@ def generate_launch_description():
         DeclareLaunchArgument('side_1', default_value='true', description='Start the OAK (side_1).'),
         DeclareLaunchArgument('side_2', default_value='true', description='Start the side D435 (side_2).'),
         DeclareLaunchArgument('wrist', default_value='true', description='Start the wrist D435.'),
+        DeclareLaunchArgument('d435_profile', default_value='848x480x30',
+                              description="The D435s' infra1 WIDTHxHEIGHTxFPS (needs USB 3)."),
+        DeclareLaunchArgument('d435_stream', default_value='both',
+                              description='both: infra1 plus colour to look at; infra1: tags only.'),
         DeclareLaunchArgument('min_cameras', default_value='1',
                               description='Cameras that must agree before a pose is published.'),
 
@@ -66,11 +77,13 @@ def generate_launch_description():
         _include('sdl_cell_bringup', 'd435.launch.py', {
             'camera_namespace': 'side_2', 'camera_name': 'side_2',
             'serial_no': LaunchConfiguration('side_2_serial'),
+            'profile': LaunchConfiguration('d435_profile'), 'stream': LaunchConfiguration('d435_stream'),
             'camera_config': os.path.join(fr5_real, 'd435_side.yaml'),
         }, IfCondition(LaunchConfiguration('side_2'))),
         _include('sdl_cell_bringup', 'd435.launch.py', {
             'camera_namespace': 'wrist', 'camera_name': 'wrist',
             'serial_no': LaunchConfiguration('wrist_serial'),
+            'profile': LaunchConfiguration('d435_profile'), 'stream': LaunchConfiguration('d435_stream'),
             'camera_config': os.path.join(fr5_real, 'd435_wrist.yaml'),
         }, IfCondition(LaunchConfiguration('wrist'))),
         _include('cho_bringup_fr5', 'camera_extrinsics.launch.py', {
