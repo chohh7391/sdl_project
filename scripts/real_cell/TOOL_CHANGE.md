@@ -41,8 +41,15 @@ cd ~/sdl_ws/src/sdl_project/scripts/real_cell
 
 ```bash
 ros2 launch cho_bringup_fr5 bringup_real_moveit.launch.py \
-  config_file:=$HOME/sdl_ws/src/sdl_project/scripts/real_cell/fr5_stage1.config.yaml
+  config_file:=$HOME/sdl_ws/src/sdl_project/scripts/real_cell/fr5_stage1.config.yaml \
+  floor_size:=0.78,0.84,0.10 floor_position:=0.267,0.0,-0.05
 ```
+
+`floor_*`: MoveIt의 바닥을 실제 벤치(x 780 × y 840 mm, base 중심이 −x 모서리에서 123 mm, y 가운데)로
+줄인다. 기본값 4×4 m 판이면 +x 모서리 밖에 매달려 거치된 AG-95(상판보다 약 200 mm 아래) 자세가 전부
+충돌로 판정되어 거치대 쪽 MoveIt 이동이 거부된다. 윗면은 z 0으로, 실제 상판(−0.013)보다 13 mm 위의
+여유를 그대로 둔다. 모서리 밖 공간에는 아무것도 없는 것으로 보므로, 거치대와 카메라 마운트는 MoveIt이
+모른다.
 
 로그에서 확인:
 - `Tool I/O on gpio 'tool_io': control-box digital outputs 0-15.`
@@ -76,12 +83,25 @@ ros2 action send_goal /gripper_controller/gripper cho_interfaces/action/Gripper 
 1. bringup을 끄고 펜던트로 팔을 docked 자세로 옮긴다(툴 축이 삽입 방향과 맞게).
 2. bringup을 다시 켠다(측정 자세를 그대로 붙잡고 아무것도 명령하지 않는다).
 3. ```bash
-   PYTHONNOUSERSITE=1 python3 tool_change.py teach ag95            # 기본 approach 0,0,0.08
-   PYTHONNOUSERSITE=1 python3 tool_change.py teach stir_rod --approach 0,0,0.08
+   # AG-95: 포크가 플랜지 아래를 받치므로, 툴을 단 플랜지는 위로 못 빠진다 -> exit 구간을 순서대로
+   PYTHONNOUSERSITE=1 python3 tool_change.py teach ag95 --approach 0,0,0.08 \
+     --exit 0,0,0.0035 --exit 0,0.095,0 --exit 0,0,0.22
+   PYTHONNOUSERSITE=1 python3 tool_change.py teach stir_rod --approach 0,0,0.15
    PYTHONNOUSERSITE=1 python3 tool_change.py show
    ```
-   `show`는 각 슬롯의 직선 경로를 IK로 풀어 보인다. 특이점·관절 한계·관절 점프가 있으면
-   `REFUSED`와 이유가 나오니 자세나 approach를 바꿔 다시 가르친다.
+   `show`는 각 슬롯의 직선 경로(approach와 exit 각 구간)를 IK로 풀어 보인다. 특이점·관절 한계·관절
+   점프가 있으면 `REFUSED`와 이유가 나오니 자세나 경로를 바꿔 다시 가르친다.
+   - **exit** = 툴을 단 플랜지가 슬롯을 떠나는 길, docked에서 시작하는 직선 구간들(base 기준, m):
+     - 포크에서 들어 올림(LIFT, 약 3.5 mm)
+     - 벤치 모서리를 따라 옆으로(±y) 빼기(D, 약 95 mm)
+     - 조가 상판 위로 올라올 때까지 수직 상승(약 0.22 m)
+   - 정확한 값은 거치대 README(`hardware/ag95_rack/`)를 따른다.
+   - exit이 있으면 undock은 위 → 하강 → lock → exit 순서이고, dock은 exit 끝 → exit 역순 → release → 위로
+     빠진다. exit이 없는 슬롯(stir_rod)은 지금처럼 approach 직선 하나로 오가며, 빈 플랜지는 항상
+     approach로 오간다.
+   - 각 구간은 끝에서 멈춘다(구간마다 코사인 속도).
+   - **옆으로 빼는 이유:** +x 모서리(x 0.657)에서 바깥(+x)으로 빼면 마지막 상승이 팔의 도달 한계에 걸린다.
+     2026-12-02 IK로 확인한 범위는 docked 그리퍼 축 x ≤ 0.74인데, 옆으로 빼면 x ≤ 0.84까지 된다.
 
 ## 5. 툴 교체
 
@@ -92,8 +112,11 @@ PYTHONNOUSERSITE=1 python3 tool_change.py dock ag95            # AG-95를 거치
 PYTHONNOUSERSITE=1 python3 tool_change.py undock stir_rod      # 막대 툴을 집어 온다
 PYTHONNOUSERSITE=1 python3 tool_change.py change stir_rod ag95 # 막대를 두고 AG-95를 다시 집는다
 ```
-- 위쪽 접근점까지는 MoveIt(`--via direct`면 관절 공간 직선). 내려가고 올라오는 8 cm는 trajectory
-  controller로 직선, 코사인 속도(최고 `--approach-speed`, 기본 20 mm/s → 6.3 s).
+- 위쪽 접근점(dock에 exit이 있으면 exit 끝)까지는 MoveIt(`--via direct`면 관절 공간 직선). 그다음
+  approach와 exit 구간은 trajectory controller로 직선, 코사인 속도(최고 `--approach-speed`, 기본 20 mm/s →
+  8 cm 6.3 s)로 움직이고 구간 끝마다 멈춘다.
+- MoveIt의 그리퍼 모델은 툴 교체와 상관없이 늘 AG-95(+툴체인저)다. 빈 플랜지나 막대 툴일 때도 AG-95가 달린
+  것으로 계획하므로 대체로 보수적이지만, 거치대 근처에서는 거치된 실물과 MoveIt의 그리퍼가 같은 자리에 겹쳐 보인다.
 - 결합 여부를 알려주는 센서는 없다: **들어 올린 뒤 툴이 붙어 있는지 눈으로 확인**하고 영상에 남긴다.
 - AG-95가 플랜지에서 빠지면 로봇 컨트롤러가 아는 부하(펜던트의 툴 부하 설정)와 실제 부하가
   AG-95 무게만큼 달라진다. 빈 플랜지로 올라올 때 충돌 감지가 걸리면 펜던트 부하 설정을 확인한다.
