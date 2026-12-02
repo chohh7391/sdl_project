@@ -135,8 +135,14 @@ def _apply_gripper_flange(robot_prim_path):
     flange = float(raw) if raw else 0.0
     if flange == 0.0:
         return
-    if not 0.0 < flange <= 0.05:
-        raise ValueError("SDL_GRIPPER_FLANGE_M=%r: the flange is metres, 0..0.05" % raw)
+    # 0.25: the round-two Magbot tool changer is 0.1716 (flange.py), and a value
+    # typed in millimetres is still refused.
+    if not 0.0 < flange <= 0.25:
+        raise ValueError("SDL_GRIPPER_FLANGE_M=%r: the flange is metres, 0..0.25" % raw)
+    raw_r = os.environ.get("SDL_GRIPPER_FLANGE_RADIUS_M", "").strip()
+    radius = float(raw_r) if raw_r else 0.0
+    if not 0.0 <= radius <= 0.15:
+        raise ValueError("SDL_GRIPPER_FLANGE_RADIUS_M=%r: the radius is metres, 0..0.15" % raw_r)
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
     from isaacsim.core.utils.stage import get_current_stage
 
@@ -180,6 +186,23 @@ def _apply_gripper_flange(robot_prim_path):
           "bodies (%s) and %d wrist joints (%s) moved out along the tool axis"
           % (flange * 1e3, len(fingers), ", ".join(sorted(p.GetName() for p in fingers)),
              len(anchors), ", ".join(sorted(anchors))))
+    if radius > 0.0:
+        # The tool changer itself, drawn in the gap so the twin's films show it.
+        # Visual only: cuTAMP's spheres are what keep plans clear of it, and a
+        # collider here would only add contacts inside the articulation.
+        # A drawing failure (an instanceable link takes no children) must not
+        # stop the run, so it is only reported.
+        try:
+            changer = UsdGeom.Cylinder.Define(stage, body.GetPath().AppendChild("tool_changer"))
+            changer.CreateAxisAttr("Z")
+            changer.CreateRadiusAttr(radius)
+            changer.CreateHeightAttr(flange)
+            changer.CreateDisplayColorAttr([Gf.Vec3f(0.72, 0.72, 0.75)])
+            changer.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, -flange / 2.0))
+            print("[Task] tool changer drawn: %.1f mm long, r %.1f mm (SDL_GRIPPER_FLANGE_RADIUS_M)"
+                  % (flange * 1e3, radius * 1e3))
+        except Exception as error:  # noqa: BLE001 -- cosmetic, never fatal
+            print("[Task] WARNING: tool changer not drawn (%s); planning is unaffected" % error)
 
 
 class Task(ABC, BaseTask):

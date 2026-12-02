@@ -15,7 +15,9 @@ fr5:
     connection: usb
     # Fill in: ls -l /dev/serial/by-id/  (the adapter's entry, not /dev/ttyUSB*,
     # which swaps with the scale's adapter).
-    port: ''
+    # The FT232R adapter: the AG-95 answered on it on 2026-12-02 (the other FTDI
+    # adapter, FTEFY2BT, stayed silent).
+    port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_BG00UAGT-if00-port0
     baud: 115200
     slave_id: 1
     speed_percent: 30
@@ -25,4 +27,18 @@ fr5:
     percent_at_open: 100
   # The Magbot: lock and release pulses on control-box DO0 / DO1 (tool_rack.yaml).
   tool_io: true
+  # The Magbot stack between the flange and the AG-95, in metres.
+  #   length  2026-12-02 touch-off: the closed jaw tip held on the bench
+  #           (z = -0.013), and FK put the flange face 371.6 mm from it along
+  #           the tool axis. The description's AG-95 reaches 200.8 mm past
+  #           its own mounting face, so the changer is 371.6 - 200.8 = 170.8 mm.
+  #           This keeps the modelled jaw tip where the real one is. If the real
+  #           AG-95 is shorter than the model, its body actually starts lower
+  #           than modelled, and the model's gripper body covers that gap.
+  #   radius  PLACEHOLDER, not measured: generous enough for the side modules
+  #           seen in a photo. Replace it with the farthest point of the changer
+  #           (modules, M8 connectors, plate corners) from the flange axis.
+  tool_changer:
+    length: 0.1708
+    radius: 0.09
   controller_name: joint_space_position_controller

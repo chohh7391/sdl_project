@@ -30,6 +30,7 @@
 | 대상 | 값 |
 |---|---|
 | 벤치 | robot base 기준면보다 13 mm 아래 (`SDL_TABLE_Z_M=-0.013`) |
+| 벤치 크기 | x 780 mm × y 840 mm, base 중심이 −x 모서리에서 123 mm, y 가운데 (author, 2026-12-02). base_link에서 x −0.123…+0.657, y −0.42…+0.42. MoveIt 바닥을 맞추려면 `floor_size:=0.78,0.84,0.10 floor_position:=0.267,0.0,-0.05` (윗면 z 0, 실제보다 13 mm 위 여유) |
 | beaker1 받침 | bar, x 200 mm × y 70 mm × 높이 70 mm, 밑면 중심 base_link (0.36, −0.30, −0.013). beaker1은 그 위 아무 곳(인식값) |
 | 저울 | base_link와 같은 방향(회전 고정, 인식 안 함), pan은 +x 끝, pan 중심 (0.520, 0.320), pan 윗면 90 mm |
 | beaker2 | 저울 pan 위. 인식 위치로 계획하되 pan 중심에서 15 mm 이내여야 한다 |
@@ -41,9 +42,23 @@
 `grasp_depth` 0.285와 `hand_boxes` +15 mm로 반영했다(`sdl_cell_bringup/config/real/pouring_controller.yaml`).
 URDF의 `fr5.urdf.xacro gripper_flange`(기본 0.015)는 노트북 코어 checkout에만 있었고 코어 v0.1.0에는 없다. 지금 로컬
 MoveIt·RViz의 그리퍼는 실제보다 15 mm 짧다(5절).
-플래너 쪽은 논문 scene을 건드리지 않도록 `SDL_GRIPPER_FLANGE_M`(`record_transfer_real.sh` 기본 0.015)이 켜진
-실제 셀 run에서만 cuRobo URDF·sphere(`cutamp/robots/flange.py`)와 Isaac Sim 그리퍼(`task.py _apply_gripper_flange`)를
-15 mm 밀고, 점수와 RViz 경로도 `SCENE_ENV.txt`의 값을 쓴다.
+플래너 쪽은 논문 scene을 건드리지 않도록 `SDL_GRIPPER_FLANGE_M`이 켜진 실제 셀 run에서만 cuRobo URDF·sphere
+(`cutamp/robots/flange.py`)와 Isaac Sim 그리퍼(`task.py _apply_gripper_flange`)를 그만큼 밀고, 점수와 RViz 경로도
+`SCENE_ENV.txt`의 값을 쓴다.
+
+**Magbot 툴체인저 (2026-12-02, 2라운드).** adapter 대신 Magbot(master+slave) 위에 AG-95가 달린다.
+- 측정: 닫힌 조 끝을 벤치(z −0.013)에 대고 FK로 잰 플랜지 면 → 조 끝이 371.6 mm다.
+- 각 모델에 넣은 값(각자 모델의 조 끝이 실측 위치에 오도록 맞춤):
+
+| 모델 | 그리퍼 길이 | 넣은 값 |
+|---|---|---|
+| 플래너 | 200.0 mm | `SDL_GRIPPER_FLANGE_M` 0.1716 + `SDL_GRIPPER_FLANGE_RADIUS_M` 0.09 (`record_transfer_real.sh` 기본값) |
+| 코어 디스크립션 | 200.8 mm | `fr5_stage1.config.yaml` `tool_changer` 0.1708 |
+| pour controller | — | `grasp_depth` 0.4416, `hand_boxes` +171.6 mm |
+
+- 반경을 주면 cuTAMP가 툴체인저를 구로 덮는다. 이 구와 그리퍼 몸통 구는 `gripper_base_link`에 붙어 forearm과의 충돌도 검사된다.
+- 반경 0.09는 사진으로 잡은 **임시값**이다. 축에서 가장 먼 점을 재서 두 곳(`record_transfer_real.sh` 기본값, `fr5_stage1.config.yaml`)을 함께 바꾼다.
+- `grasp_depth`는 첫 주입 전에 빈 비커 dry run에서 "Pour geometry" 줄을 자로 확인한다.
 
 ## 2. 로컬 bringup 순서
 

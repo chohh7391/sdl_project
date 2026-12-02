@@ -64,4 +64,14 @@ E, then stir E". D, E와 남은 하나(O)는 run마다 미리 정한 배치표�
   AG-95로 대응한다고 원고에 적는다.
 - **D5 셋째 태그.** `beaker3`용 tag36h11 id 2 (70 mm) 인쇄와 태그 마운트 하나 더.
 - **D6 Magbot 두께.** 이제 AG-95가 15 mm adapter 대신 Magbot(master+slave) 위에 달린다. 플래너의 그리퍼
-  오프셋(`SDL_GRIPPER_FLANGE_M`)과 MoveIt 모델이 그 두께를 알아야 한다. 실측 필요.
+  오프셋(`SDL_GRIPPER_FLANGE_M`)과 MoveIt 모델이 그 두께를 알아야 한다.
+  - **2026-12-02 길이 반영.** 터치오프로 잰 플랜지 면 → 조 끝이 371.6 mm다.
+  - 들어간 값:
+    - 플래너 0.1716, 반경 0.09
+    - 코어 디스크립션 0.1708
+    - pour controller `grasp_depth` 0.4416
+    - 상세는 README "Magbot 툴체인저"
+  - **남은 것:**
+    - 반경 실측(지금 0.09는 임시값)
+    - pour dry run으로 `grasp_depth` 확인
+    - 원격 플래닝 PC에 이 변경이 들어간 checkout

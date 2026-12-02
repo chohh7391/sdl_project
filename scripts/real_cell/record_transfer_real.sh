@@ -17,7 +17,8 @@
 #   flask          87 x 160 mm, on the balance pan at (0.520, 0.320)
 #   balance        250 x 200 mm, pan top 90 mm, pan end facing the robot
 #   grasp          level: 0-10 deg above horizontal
-#   gripper        on a 15 mm adapter flange (SDL_GRIPPER_FLANGE_M)
+#   gripper        on the Magbot tool changer, 171.6 mm (SDL_GRIPPER_FLANGE_M,
+#                  _RADIUS_M); a 15 mm adapter flange before 2026-12
 #   after pouring  the beaker goes back on its box
 #
 # SDL_TARGET_VESSEL=beaker2 records the two-beaker variant of the same cell: the
@@ -43,11 +44,21 @@ source /opt/ros/humble/setup.bash
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-100}" RMW_IMPLEMENTATION="${RMW_IMPLEMENTATION:-rmw_fastrtps_cpp}"
 export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
 export SDL_GLASSWARE="${SDL_GLASSWARE:-real}"
-# The cell's AG-95 sits on an adapter flange, about 15 mm long (author,
-# 2026-09-29): cuTAMP and the simulator both move the gripper out by this much
-# (TAMP/cuTAMP/cutamp/robots/flange.py, isaacsim task.py _apply_gripper_flange),
-# and the score reads it back from SCENE_ENV.txt. 0 is the bare asset.
-export SDL_GRIPPER_FLANGE_M="${SDL_GRIPPER_FLANGE_M:-0.015}"
+# What the cell's AG-95 sits on: cuTAMP and the simulator both move the gripper
+# out by SDL_GRIPPER_FLANGE_M (TAMP/cuTAMP/cutamp/robots/flange.py, isaacsim
+# task.py _apply_gripper_flange), and the score reads it back from
+# SCENE_ENV.txt. 0 is the bare asset.
+#   until 2026-12   an adapter flange, about 15 mm (author, 2026-09-29): 0.015,
+#                   no radius. Runs recorded then keep it in their SCENE_ENV.txt.
+#   from 2026-12-02 the Magbot tool changer of round two. Its length comes from a
+#                   touch-off: closed jaw tip on the bench, flange face 371.6 mm
+#                   from it by FK. This model's AG-95 reaches 200.0 mm (finger-tip
+#                   mesh, closed), so 371.6 - 200.0 = 171.6 mm. The radius makes
+#                   cuTAMP cover the changer with spheres. 0.09 is a PLACEHOLDER
+#                   until the changer's farthest point from the axis is measured
+#                   (scripts/real_cell/fr5_stage1.config.yaml, tool_changer).
+export SDL_GRIPPER_FLANGE_M="${SDL_GRIPPER_FLANGE_M:-0.1716}"
+export SDL_GRIPPER_FLANGE_RADIUS_M="${SDL_GRIPPER_FLANGE_RADIUS_M:-0.09}"
 export SDL_TABLE_Z_M="${SDL_TABLE_Z_M:--0.013}"
 if [[ "${SDL_TARGET_VESSEL:-flask}" == beaker2 ]]; then
   # The two-beaker cell (author, 2026-09-29):

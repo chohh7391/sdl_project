@@ -3,7 +3,8 @@
 # (cho_robot_project 720dba3), with the real cell's changes since then, which
 # were made in the laptop's own cho_robot_project checkout and never reached
 # GitHub (its 599fbc9..5c7921d, 2026-09-29..10-05): the measured pour geometry
-# with Level, the 15 mm flange, the per-material lips, tilts and stops.
+# with Level, the 15 mm flange (now the Magbot tool changer), the per-material
+# lips, tilts and stops.
 
 pouring_controller:
   ros__parameters:
@@ -178,12 +179,20 @@ pouring_controller:
       # riser recordings close on the beaker 0.270 m out, and the real grasp
       # measured 0.279.
       #
-      # 0.285 since 2026-09-29: the gripper now sits on a 15 mm adapter flange
-      # (fr5.urdf.xacro gripper_flange), so the jaws hold 15 mm further out.
+      # 0.285 from 2026-09-29: the gripper sat on a 15 mm adapter flange
+      # (fr5.urdf.xacro gripper_flange), so the jaws held 15 mm further out.
       # That xacro argument is the laptop's core checkout's (c1b3f16), not
       # cho_robot_project v0.1.0's, whose model still has the AG-95 on the
       # wrist: these values are the jaws' real reach either way.
-      grasp_depth: 0.285
+      #
+      # 0.4416 from 2026-12-02: the round-two Magbot tool changer replaced the
+      # adapter, 171.6 mm instead of 15. Same derivation as the planner's
+      # SDL_GRIPPER_FLANGE_M (record_transfer_real.sh): the closed jaw tip
+      # touched off on the bench at 371.6 mm from the flange face, less the
+      # AG-95's own 200.0 mm. So this is 0.270 + 0.1716. NOT yet checked on a
+      # dry run: compare the "Pour geometry" line with a ruler before the first
+      # pour on the changer.
+      grasp_depth: 0.4416
       max_depth_error: 0.04
       approach_axis_in_ee: [0.0, 0.0, 1.0]
       # A beaker measured upright at its grasp may lean this much by the time
@@ -299,10 +308,11 @@ pouring_controller:
       # past the glass, +-20 mm about the grasp, and the URDF's jaw sweep
       # (190-301 mm) along the approach. The jaw on the lip side hangs just
       # below the lip; these boxes are all that keeps it off the rim.
-      # All 15 mm further out than the bare AG-95 (190.4-300.8 mm) since the
-      # adapter flange went on (2026-09-29).
-      hand_boxes: [0.025, -0.020, 0.2054, 0.045, 0.020, 0.3158,
-                   -0.045, -0.020, 0.2054, -0.025, 0.020, 0.3158]
+      # Shifted out from the bare AG-95 (190.4-300.8 mm) by whatever the
+      # gripper sits on: 15 mm on the adapter flange (2026-09-29, 205.4-315.8),
+      # 171.6 mm on the Magbot tool changer (2026-12-02, grasp_depth above).
+      hand_boxes: [0.025, -0.020, 0.3620, 0.045, 0.020, 0.4724,
+                   -0.045, -0.020, 0.3620, -0.025, 0.020, 0.4724]
       # Damped least squares on the COMMAND, like task_space_ik_controller. The
       # tolerance must stay well inside lip_gap: it is how far off the path the
       # arm may be and still count as on it.
