@@ -68,6 +68,13 @@
 #                   rasters the wrist camera over the bench (the arm moves; asked
 #                   first) while measure_vessels.py --latch catches the pose.
 #   --no-recover    fail instead of recovering
+#   --assume NAME=X,Y,Z,BEARING   (repeat for each vessel; TEST ONLY) stands in for
+#                   --perceive with the line measure_vessels.py would print: centre
+#                   X,Y and bottom Z in base_link m, plate bearing in deg. For trying
+#                   the plan -> fetch -> offline replay check without the cameras
+#                   (author, 2026-12-04, PN64 not connected). The run says ASSUMED in
+#                   its REQUEST.env and status, and --replay is refused: nothing moves
+#                   on positions nobody measured.
 #   --posture-warn  accept a plan whose held posture is past held_posture_envelope.json
 #                   (the scorer prints how far, -> SDL_SCORE_POSTURE=warn). The envelope
 #                   comes from the 15 mm adapter's plans; with the Magbot stack every
@@ -153,7 +160,7 @@ die() { echo "plan_remote: $*" >&2; status "STOPPED: ${1%%$'\n'*}"; exit 1; }
 
 BEAKER="" BEAKER_Z="" FLASK="" BEAKER2="" BEAKER2_Z="" RECEIVER="" GRASP_MARKER=""
 PLATE1="" PLATE2="" PLATE3="" BEAKER3="" TARGET=flask PERCEIVE=0 FROM="" TO="" OTHER=""
-MATERIAL="" GRAMS="" FLOW="" POUR_TIMEOUT="" HOME_VIA=moveit RECOVER=1 POSTURE_WARN=0
+MATERIAL="" GRAMS="" FLOW="" POUR_TIMEOUT="" HOME_VIA=moveit RECOVER=1 POSTURE_WARN=0 ASSUME=()
 MODE=new STAMP="" REPLAY=0 YES=1 SEEDS=() FORCE_RECOVER=() USE_SEED= REPEAT=1 GRASP_ONLY=0 MEASURE_ONLY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -166,6 +173,7 @@ while [[ $# -gt 0 ]]; do
     --plate1)   PLATE1="${2:?--plate1 DEG}"; TARGET=beaker2; shift 2 ;;
     --plate2)   PLATE2="${2:?--plate2 DEG}"; TARGET=beaker2; shift 2 ;;
     --perceive) PERCEIVE=1; shift ;;
+    --assume)   ASSUME+=("${2:?--assume NAME=X,Y,Z,BEARING}"); shift 2 ;;
     --no-recover) RECOVER=0; shift ;;
     --posture-warn) POSTURE_WARN=1; shift ;;
     --recover)  FORCE_RECOVER+=("${2:?--recover beaker1|beaker2}"); shift 2 ;;
@@ -212,13 +220,33 @@ if [[ -n "$FROM$TO" ]]; then
   CELL_TABLE="${CELL_TABLE_THREE:-$CELL_TP/perception/three_beakers.yaml}"
   echo "=== three beakers: pour from $FROM (planner: beaker) into $TO (beaker2); $OTHER is an obstacle (beaker3)"
 fi
+if [[ ${#ASSUME[@]} -gt 0 ]]; then
+  [[ $MODE == new ]] || die "--assume plans a new run; --attach/--fetch take the positions their run recorded"
+  [[ $PERCEIVE == 0 ]] || die "--assume stands in for --perceive: give one or the other"
+  [[ $REPLAY == 0 ]] || die "--assume: these positions were assumed, not perceived; nothing moves on them (no --replay)"
+  [[ $MEASURE_ONLY == 0 ]] || die "--assume measures nothing (no --measure-only)"
+  ASSUMED_LINES=""
+  for a in "${ASSUME[@]}"; do
+    [[ $a =~ ^(beaker[123])=(-?[0-9.]+),(-?[0-9.]+),(-?[0-9.]+),(-?[0-9.]+)$ ]] \
+      || die "--assume wants NAME=X,Y,Z,BEARING (NAME beaker1|beaker2|beaker3), got $a"
+    ASSUMED_LINES+="${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]} ${BASH_REMATCH[4]} ${BASH_REMATCH[5]}"$'\n'
+  done
+  PERCEIVE=1 RECOVER=0
+fi
 if [[ $MODE == new && $PERCEIVE == 1 ]]; then
   names=(beaker1); [[ $TARGET == beaker2 ]] && names+=(beaker2)
   [[ -n "$FROM" ]] && names=(beaker1 beaker2 beaker3)
   ros_env() { set +u; source /opt/ros/humble/setup.bash && source "$CELL_WS/install/setup.bash"; }
+  if [[ -n "${ASSUMED_LINES:-}" ]]; then
+    echo "=== ASSUMED positions for ${names[*]} (a test: nothing was perceived, nothing will move):"
+    status "ASSUMED positions (test, no cameras) for ${names[*]}"
+    measured="$ASSUMED_LINES"
+    printf 'name x y z_bottom plate_deg\n%s' "$ASSUMED_LINES" | sed 's/^/    /'
+  else
   echo "=== perceiving ${names[*]} with the standing cameras (side_1 + side_2, fused)"
   status "perceiving ${names[*]} with side_1 + side_2 (fused)"
   measured="$(ros_env && python3 "$ROOT/scripts/real_cell/measure_vessels.py" "${names[@]}")"
+  fi
   missing=()
   for n in "${names[@]}"; do grep -q "^$n " <<< "$measured" || missing+=("$n"); done
   for n in "${FORCE_RECOVER[@]}"; do
@@ -427,7 +455,8 @@ mkdir -p "$LOCAL"
 # What THIS side asked for, so the check below can tell a request that never
 # reached the planner from one that did (SCENE_ENV.txt alone shows only the latter).
 [[ $MODE == new ]] && printf '%s\n' "${envs[@]}" "HOST=$HOST" "RECEIVER_RIM=$RECEIVER" "GRASP_MARKER=$GRASP_MARKER" \
-  "POUR_FROM=${FROM:-beaker1}" "POUR_TO=${TO:-beaker2}" "OBSTACLE=$OTHER" > "$LOCAL/REQUEST.env"
+  "POUR_FROM=${FROM:-beaker1}" "POUR_TO=${TO:-beaker2}" "OBSTACLE=$OTHER" \
+  ${ASSUMED_LINES:+"ASSUMED=1"} > "$LOCAL/REQUEST.env"
 
 # --- follow it to the end ------------------------------------------------------
 if [[ $MODE != fetch ]]; then
@@ -539,6 +568,10 @@ CSV="$LOCAL/deliver/traj_realcell_seed${BEST}.csv"
 META="${CSV%.csv}.meta.json"; CELL="${CSV%.csv}_cell.yaml"
 echo
 echo "=== ready: $CSV"
+if grep -q '^ASSUMED=1$' "$LOCAL/REQUEST.env" 2>/dev/null; then
+  echo "!!! planned on ASSUMED positions (--assume), not perceived ones: a test of the pipeline, not a plan for the arm"
+  [[ $REPLAY == 0 ]] || die "--replay of a run planned on assumed positions; nothing moved"
+fi
 echo "the physical objects must stand here (base_link, m):"
 awk '/^  [a-z]/ { keep = /^  (beaker|beaker2|beaker3|riser|flask|scale|tag_beaker|tag_beaker2|tag_beaker3|rack_[a-z0-9_]+):/ } keep' "$CELL"
 pf="$(sed -n 's/^POUR_FROM=//p' "$LOCAL/REQUEST.env" 2>/dev/null)"

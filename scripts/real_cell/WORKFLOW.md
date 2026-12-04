@@ -130,3 +130,11 @@ E, then stir E". D, E와 남은 하나(O)는 run마다 미리 정한 배치표�
   - `~/real_cell_runs/three_test_20261204-152556`: beaker3가 막대 위 z 0.094로 서고 태그 판 셋이 놓이는 것까지 확인.
   - `~/real_cell_runs/three_test_20261204-190010`: 시드 0–3 모두 계획 20–48 s, 시뮬 실행 성공, 립 오차
     12.3–21.0 mm, 비커 복귀 0.7–3.5 mm. 넷 다 자세 범위만 넘었다(j2 +0.15–0.36, j3 +0.08–0.48, j5 +0.16–0.27 rad).
+  - `~/real_cell_runs/20261204-201221`: 같은 배치를 카메라 없이 `plan_remote.sh --assume`(시험 전용, 재생 거절)으로
+    끝까지: 계획 4/4, 채점 통과 3(시드 1은 립 22.8 mm로 탈락), 최선 시드 2(립 8.3 mm), 물 30 g
+    `sdl_beaker_transfer` 트리가 오프라인으로 만들어짐(clock x4: bringup 속도 배율 0.25). 로봇은 움직이지 않았다.
+    ```bash
+    scripts/real_cell/plan_remote.sh --assume beaker1=0.41,-0.295,0.059,-90 --assume beaker2=0.43,0.25,0.079,90 \
+      --assume beaker3=0.29,-0.295,0.059,-90 --from beaker1 --to beaker2 --pan 0.43,0.25 --posture-warn \
+      --material liquid --grams 30 0 1 2 3
+    ```
