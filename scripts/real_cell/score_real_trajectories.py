@@ -22,7 +22,11 @@ stream and the URDF:
 
 A recording is ACCEPTED only if all hold: EEF <= --max-eef deg, rim clearance >=
 --min-rim mm, returned upright onto the box, lip error < --max-lip mm, peak tilt
->= --min-tilt deg, and the posture inside the envelope (--no-posture skips it).
+>= --min-tilt deg, and the posture inside the envelope (--no-posture skips it;
+--posture-warn prints how far past it each plan goes and accepts it anyway: the
+author's call for the Magbot stack, whose 157 mm longer tool holds the beaker in
+postures the envelope's 15 mm adapter plans never reached, 2026-12-04; each such
+plan is then checked in RViz and replayed step by step).
 --export writes accepted ones as trajectory CSV + meta through export_trajectory.py
 and checks each meta names beaker, the pour target (flask, or beaker2 when
 SCENE_ENV.txt has SDL_TARGET_VESSEL=beaker2), scale and riser.
@@ -142,6 +146,8 @@ def main():
     ap.add_argument("--posture-margin", type=float, default=held_posture.DEFAULT_MARGIN,
                     help="[rad] how far past the clean plans' held posture a joint may go")
     ap.add_argument("--no-posture", action="store_true", help="skip the held-posture check")
+    ap.add_argument("--posture-warn", action="store_true",
+                    help="report a held posture past the envelope, do not reject on it")
     ap.add_argument("--export", action="store_true")
     a = ap.parse_args()
     envelope = None if a.no_posture else held_posture.load()
@@ -226,22 +232,28 @@ def main():
             why.append("lip")
         if tilt < a.min_tilt:
             why.append("tilt")
-        if posture:
-            why.append("posture(%s)" % " ".join("%s+%.2f" % jv for jv in posture.items()))
+        past = "posture(%s)" % " ".join("%s+%.2f" % jv for jv in posture.items()) if posture else ""
+        if past and not a.posture_warn:
+            why.append(past)
         print("%-5s %5.1f°  %6.1f°   %6.1f mm %6.1f mm %6s mm %-7s %6.1f  %5.1f°  %s"
               % (seed, eef, eef_carry, grasp_h, rim, r.get("goal_err_mm", "?"),
-                 "yes" if upright else "no", lip, tilt, "ACCEPT" if not why else "reject: " + ",".join(why)))
+                 "yes" if upright else "no", lip, tilt,
+                 ("ACCEPT" + ("  past the envelope: " + past if past else "")) if not why
+                 else "reject: " + ",".join(why)))
         if not why:
-            accepted.append((lip, seed, f))
+            accepted.append((lip, seed, f, past))
 
     accepted.sort()
-    print("\naccepted %d; best first: %s" % (len(accepted), ", ".join("seed %s (lip %.1f mm)" % (s, l)
-                                                                   for l, s, _ in accepted) or "none"))
+    print("\naccepted %d; best first: %s" % (len(accepted), ", ".join(
+        "seed %s (lip %.1f mm%s)" % (s, l, ", posture past" if past else "")
+        for l, s, _, past in accepted) or "none"))
+    if any(past for *_, past in accepted):
+        print("posture past the envelope accepted (--posture-warn): check each in RViz, replay step by step")
     if not a.export:
         return 0
     out = os.path.join(a.run_dir, "deliver")
     os.makedirs(out, exist_ok=True)
-    for _, seed, f in accepted:
+    for _, seed, f, _ in accepted:
         base = os.path.join(out, "traj_realcell_seed%s" % seed)
         subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "trials", "export_trajectory.py"),
                         "--rec", f, "--out-csv", base + ".csv", "--out-meta", base + ".meta.json",

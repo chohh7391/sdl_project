@@ -37,7 +37,8 @@ for m in re.finditer(r"\[Task\]\s+(scale|riser|tag_beaker2|tag_beaker)\s+xy=\(([
     dims = [float(v) for v in m.group(5).split(",")]
     dz = float(os.environ.get("SDL_TABLE_Z_M", "0"))
     lay[m.group(1)] = [float(m.group(2)), float(m.group(3)), dz + dims[2] / 2.0, float(m.group(4))]
-home = [float(v) for v in re.search(r"home_arm\(rad\) = \[([-\d.,\s]+)\]", txt).group(1).split(",")]
+# the last: SDL_HOME_ARM (task.py _apply_home_arm) follows the seed's line
+home = [float(v) for v in re.findall(r"home_arm\(rad\) = \[([-\d.,\s]+)\]", txt)[-1].split(",")]
 
 def pose(x, y, z, yaw_deg):
     h = math.radians(yaw_deg) / 2.0

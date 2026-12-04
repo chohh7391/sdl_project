@@ -71,7 +71,62 @@ E, then stir E". D, E와 남은 하나(O)는 run마다 미리 정한 배치표�
     - 코어 디스크립션 0.1708
     - pour controller `grasp_depth` 0.4416
     - 상세는 README "Magbot 툴체인저"
+  - **2026-12-04 D435 링 마운트.** 예전 4 mm 링 대신 6 mm 링(`hardware/d435_ring_mount`)이 플랜지와
+    어댑터 사이에 들어가 스택이 6 mm 길어졌다(위 371.6 mm는 링 없이 잰 값). 링을 끼운 동안의 값:
+    - 플래너 0.1776, 코어 디스크립션 0.1768
+    - pour controller `grasp_depth` 0.4476, `hand_boxes` z +6 mm
+    - 두 툴 결합 자세 +2 mm z(`tool_rack.yaml` 머리말; 원래 자세는 4 mm 링을 끼운 채 teach했다)
+    - 링을 빼면 모두 되돌린다. 올린 결합 높이와 카메라–포크 간격은 실기 미확인.
   - **남은 것:**
     - 반경 실측(지금 0.09는 임시값)
     - pour dry run으로 `grasp_depth` 확인
     - 원격 플래닝 PC에 이 변경이 들어간 checkout
+
+## 세 비커 D→E transfer (2026-12-04, 첫 실기 준비)
+
+**배치** (base 기준, 저자와 정함)
+- 받침 막대 200 × 70 × 72 mm: 중심 (0.354, −0.295), 예전 자리 그대로. **D는 막대 위**(옆으로 잡으려면 높이가 필요), O는 막대 위나 테이블 위.
+- 저울: pan 중심 **(0.43, 0.25) 근처**, 몸통은 −x 쪽. 예전 (0.520, 0.320)은 AG-95 거치대에서 −x 126 mm로 빠지는 길(x 0.55–0.71, y 0.28–0.35)에 걸린다. 놓은 뒤 pan 중심을 재서 `--pan`으로 준다.
+- 비커 A/B/C = beaker1/2/3 = tag 0/1/2, 각자 태그 마운트 위(`hardware/apriltag/tag36h11_board_beakers_ABC_a4*.pdf`, `hardware/tag_mount`).
+- 플래너에서 D는 `beaker`, E는 `beaker2`, O는 `beaker3`(장애물). 두 툴 거치대도 장애물(`SDL_RACK_BOXES`, `record_transfer_real.sh` 기본값).
+
+**고정 카메라 위치** (손목 카메라가 없는 동안의 지름길)
+1. 보드(A4 6태그)는 2026-12-04 저자가 붙였다: 글씨가 로봇 base에서 바로 읽히게, **긴 변의 가운데가
+   base (0.3, 0)**, 테이블 z −0.013. 그래서 보드 중심은 **(0.405, 0.0)**, 보드 x축은 로봇 쪽(**yaw 180°**),
+   11/13/15 열이 로봇에 가깝고 10/11 줄이 −y 쪽이다(저자 사진 + 확인). `board_place.py`의 기본 자리
+   (0.349, −0.005, yaw 0)가 **아니다**. 다시 붙인다면 그 위치를 재서 아래 `--center`/`--yaw`를 바꾼다.
+2. PN64: `ros2 launch sdl_cell_bringup perception_nuc.launch.py objects_config:=$(ros2 pkg prefix --share cho_camera_calibration)/config/board_detect.yaml wrist:=false`
+3. 노트북:
+   ```bash
+   PYTHONNOUSERSITE=1 python3 static_cameras.py --center 0.405,0 --yaw 180 \
+     --camera side_1=/side_1/detections=/side_1/left/camera_info \
+     --camera side_2=/side_2/detections=/side_2/side_2/infra1/camera_info
+   ```
+   재투영 1 px 안쪽, 태그 3개 이상이면 출력된 root 자세를 `ros2_cell_ws/src/sdl_cell_bringup/config/real/camera_extrinsics.yaml`에 넣는다.
+4. 보드를 떼고 PN64를 `three_beakers.yaml`(기본값)로 다시 띄운다.
+
+**계획과 재생** (단계마다 저자가 채팅으로 진행을 허락한 뒤 실행한다)
+1. AG-95 장착: `tool_change.py change stir_rod ag95 --home` 등. 팔은 tool-change home에서 끝나고,
+   계획도 그 자세에서 시작한다(`SDL_HOME_ARM`, 아래).
+2. 계획(팔은 안 움직인다):
+   ```bash
+   scripts/real_cell/plan_remote.sh --perceive --from beaker1 --to beaker2 --pan X,Y --no-recover --posture-warn 0 1 2 3
+   ```
+   채점 결과에서 고를 시드와 그 시드가 자세 범위를 넘은 양(`past the envelope: posture(...)`)을 저자에게 보인다.
+3. RViz(monitor.sh)에서 고른 계획의 경로를 저자와 본다. 측면 카메라 마운트, 두 툴 거치대, 셋째 비커 옆을
+   어떻게 지나가는지 확인한다.
+4. 재생: 저자가 허락하면 2번이 출력한 재생 명령을 실행하고, 그 옆에서 아래 relay를 띄운다.
+   ```bash
+   ros2 run sdl_cell_tasks held_vessel_relay --ros-args -p source:=beaker1     # D를 held_beaker로
+   ```
+- `--no-recover`: 손목 카메라가 떨어져 있는 동안은 가려진 비커를 찾으러 가지 못한다.
+- `--posture-warn` (저자 결정, 2026-12-04): 자세 필터(`held_posture_envelope.json`)는 15 mm 어댑터 시절 계획들의
+  범위라, 157 mm 길어진 Magbot 스택으로 비커를 드는 계획은 모두 벗어난다. 그래서 거절하지 않고 넘은 양만 보이고,
+  3번 RViz 확인과 단계별 재생으로 대신 지킨다. 측면 카메라 마운트를 플래너 장애물로 넣으면 다시 생각할 것.
+- 시작 자세: 원고 시뮬의 시드별 랜덤 home(±10°)은 Magbot 스택이면 AG-95를 벤치에 박는다(시드 0은 45 mm 안쪽,
+  시뮬 팔이 튀어 j5 −14 rad). `record_transfer_real.sh`가 `SDL_HOME_ARM`을 `tool_rack.yaml`의 home으로 정해
+  모든 시드가 거기서 시작한다. 원고 시뮬 실행에는 영향이 없다.
+- rci-pc 시험(가짜 배치 D (0.41, −0.295), E pan (0.43, 0.25), 셋째 (0.29, −0.295)):
+  - `~/real_cell_runs/three_test_20261204-152556`: beaker3가 막대 위 z 0.094로 서고 태그 판 셋이 놓이는 것까지 확인.
+  - `~/real_cell_runs/three_test_20261204-190010`: 시드 0–3 모두 계획 20–48 s, 시뮬 실행 성공, 립 오차
+    12.3–21.0 mm, 비커 복귀 0.7–3.5 mm. 넷 다 자세 범위만 넘었다(j2 +0.15–0.36, j3 +0.08–0.48, j5 +0.16–0.27 rad).

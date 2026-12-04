@@ -38,8 +38,8 @@
 #   --beakers       the two-beaker cell: a second beaker, beaker2, stands at the
 #                   centre of the pan instead of the flask   -> SDL_TARGET_VESSEL=beaker2
 #                   beaker2 is planned, and poured into, where it was perceived. It
-#                   may stand anywhere on the 130 mm pan with all of its 50 mm on
-#                   it: within BEAKER2_ON_PAN_M (default 0.040) of the pan centre
+#                   may stand anywhere on the 130 mm pan with all of its 54 mm on
+#                   it: within BEAKER2_ON_PAN_M (default 0.038) of the pan centre
 #                   along x and along y.
 #   The rim the pouring controller pours into is derived, never given: two-beaker
 #   cell, beaker2's PERCEIVED bottom centre raised by its height (BEAKER2_HEIGHT_M,
@@ -68,6 +68,11 @@
 #                   rasters the wrist camera over the bench (the arm moves; asked
 #                   first) while measure_vessels.py --latch catches the pose.
 #   --no-recover    fail instead of recovering
+#   --posture-warn  accept a plan whose held posture is past held_posture_envelope.json
+#                   (the scorer prints how far, -> SDL_SCORE_POSTURE=warn). The envelope
+#                   comes from the 15 mm adapter's plans; with the Magbot stack every
+#                   plan of 2026-12-04 left it (j2/j3/j5 0.1-0.5 rad). The author's call
+#                   that day: allow it, check the path in RViz, replay step by step.
 #   --recover NAME  re-measure NAME (beaker1, beaker2) by occlusion recovery even
 #                   though the standing cameras -- or the pose node's HELD pose, kept
 #                   while nothing moved the vessel -- report it: e.g. when side_1 and
@@ -105,7 +110,7 @@
 #                    (default: this checkout's ros2_cell_ws; its setup.bash brings the core's)
 #   REPLAY_ARGS      extra launch args for the replay, e.g. "replay_speed_scale:=0.2"
 #   BEAKER2_ON_PAN_M how far beaker2's centre may sit off the pan centre, along x
-#                    and along y (0.040: pan half-width 65 mm less the beaker's 25)
+#                    and along y (0.038: pan half-width 65 mm less the beaker's 27)
 #   BEAKER2_HEIGHT_M beaker2's height, bottom to rim (0.070)
 #   FLASK_RIM_Z_M    the flask cell's rim height (0.180)
 #   CELL_TABLE, CELL_SWEEP the pose node's object table and the recovery raster
@@ -148,7 +153,7 @@ die() { echo "plan_remote: $*" >&2; status "STOPPED: ${1%%$'\n'*}"; exit 1; }
 
 BEAKER="" BEAKER_Z="" FLASK="" BEAKER2="" BEAKER2_Z="" RECEIVER="" GRASP_MARKER=""
 PLATE1="" PLATE2="" PLATE3="" BEAKER3="" TARGET=flask PERCEIVE=0 FROM="" TO="" OTHER=""
-MATERIAL="" GRAMS="" FLOW="" POUR_TIMEOUT="" HOME_VIA=moveit RECOVER=1
+MATERIAL="" GRAMS="" FLOW="" POUR_TIMEOUT="" HOME_VIA=moveit RECOVER=1 POSTURE_WARN=0
 MODE=new STAMP="" REPLAY=0 YES=1 SEEDS=() FORCE_RECOVER=() USE_SEED= REPEAT=1 GRASP_ONLY=0 MEASURE_ONLY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -162,6 +167,7 @@ while [[ $# -gt 0 ]]; do
     --plate2)   PLATE2="${2:?--plate2 DEG}"; TARGET=beaker2; shift 2 ;;
     --perceive) PERCEIVE=1; shift ;;
     --no-recover) RECOVER=0; shift ;;
+    --posture-warn) POSTURE_WARN=1; shift ;;
     --recover)  FORCE_RECOVER+=("${2:?--recover beaker1|beaker2}"); shift 2 ;;
     --material) MATERIAL="${2:?--material liquid|granular}"; shift 2 ;;
     --grams)    GRAMS="${2:?--grams G}"; shift 2 ;;
@@ -326,7 +332,7 @@ b = [float(v) for v in sys.argv[1].split(",")]; p = [float(v) for v in sys.argv[
 lim = float(sys.argv[3]); dx, dy = b[0] - p[0], b[1] - p[1]
 print("beaker2 at (%.4f, %.4f): %+.1f / %+.1f mm from the pan centre (%.4f, %.4f) along x / y; "
       "on the pan within %.0f mm" % (b[0], b[1], dx * 1e3, dy * 1e3, p[0], p[1], lim * 1e3))
-sys.exit(abs(dx) > lim or abs(dy) > lim)' "$BEAKER2" "$PAN" "${BEAKER2_ON_PAN_M:-0.040}" \
+sys.exit(abs(dx) > lim or abs(dy) > lim)' "$BEAKER2" "$PAN" "${BEAKER2_ON_PAN_M:-0.038}" \
     || die "beaker2 is not standing on the balance pan (or its tag is turned on its plate)"
 fi
 # Where the pour goes: the receiver's rim centre, which the pouring controller
@@ -387,6 +393,7 @@ $dirty" >&2
   [[ -n "$FLASK" ]] && envs+=("SDL_SCALE_PAN_XY=$FLASK")
   [[ $TARGET == beaker2 ]] && envs+=("SDL_TARGET_VESSEL=beaker2")
   [[ -n "$plates" ]] && envs+=("SDL_TAG_PLATES=$plates")
+  [[ $POSTURE_WARN == 1 ]] && envs+=("SDL_SCORE_POSTURE=warn")
   for k in SDL_TABLE_Z_M SDL_BEAKER_RISER_M SDL_BEAKER_RISER_XY_M SDL_BEAKER_RISER_Y_M SDL_RISER_XY \
            SDL_SCALE_TOP_M SDL_SCALE_BODY_BEARING_DEG SDL_GRIPPER_FLANGE_M SDL_GRIPPER_FLANGE_RADIUS_M \
            SDL_RACK_BOXES SDL_WRIST_CAMERA_MOUNT_DEG SDL_GRASP_BETA_MIN_DEG SDL_GRASP_BETA_MAX_DEG \
@@ -408,7 +415,7 @@ mkdir -p "$run" && cd "$root"
 env "${envs[@]}" setsid nohup bash -c '
   run=$1; shift
   scripts/real_cell/record_transfer_real.sh "$run" "$@" &&
-    python3 scripts/real_cell/score_real_trajectories.py "$run" --export
+    python3 scripts/real_cell/score_real_trajectories.py "$run" --export ${SDL_SCORE_POSTURE:+--posture-$SDL_SCORE_POSTURE}
   echo $? > "$run/EXIT"' _ "$run" "$@" > "$run/remote.log" 2>&1 < /dev/null &
 echo $! > "$run/PID"
 REMOTE

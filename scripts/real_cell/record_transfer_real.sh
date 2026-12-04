@@ -10,7 +10,8 @@
 # The scene, as measured on the rig (2026-09-23); override any value by
 # exporting it before the call:
 #   bench          13 mm below the robot base's reference plane
-#   beaker         measures 50 x 50 x 70 mm, modelled 60 mm tall (tapered top),
+#   beaker         measures 54 mm across (60 at the rim band) x 70 mm (2026-12-04;
+#                  50 on 2026-09-23), modelled 54 x 54 x 60 mm (tapered top),
 #                  standing on a 50 mm box. WHERE is perception's only: there is
 #                  no default position (SDL_LAYOUT_XY must name the beaker, as
 #                  plan_remote.sh --perceive does; author, 2026-09-29)
@@ -70,9 +71,22 @@ export SDL_GLASSWARE="${SDL_GLASSWARE:-real}"
 #                   (90 = +y), and must match fr5_stage1.config.yaml's
 #                   tool_changer.camera_mount_deg. Unset = no mount; not defaulted
 #                   here, since the mount is on only when the author says it is.
-export SDL_GRIPPER_FLANGE_M="${SDL_GRIPPER_FLANGE_M:-0.1716}"
+#   from 2026-12-04 + the 6 mm ring of the D435 ring mount (hardware/d435_ring_mount),
+#                   clamped between the flange and the Fairino adapter: 0.1716 + 0.006.
+#                   Its camera lies inside the 0.09 radius the changer is covered by.
+export SDL_GRIPPER_FLANGE_M="${SDL_GRIPPER_FLANGE_M:-0.1776}"
 export SDL_GRIPPER_FLANGE_RADIUS_M="${SDL_GRIPPER_FLANGE_RADIUS_M:-0.09}"
 export SDL_TABLE_Z_M="${SDL_TABLE_Z_M:--0.013}"
+# Where the plan starts: the tool-change home in tool_rack.yaml, where the real
+# arm stands after `tool_change.py change ... --home`, for every seed (isaacsim
+# task.py _apply_home_arm). The paper's seeded homes are ±10° about a pose that,
+# with the Magbot stack, holds the AG-95 6–58 mm from or into the bench: seed 0
+# started 45 mm inside it and the simulated arm blew up (2026-12-04).
+if [[ -z "${SDL_HOME_ARM:-}" ]]; then
+  SDL_HOME_ARM="$(python3 -c 'import sys, yaml; print(",".join("%.6f" % v for v in yaml.safe_load(open(sys.argv[1]))["home"]))' \
+    "$ROOT/scripts/real_cell/tool_rack.yaml")" || { echo "no home in tool_rack.yaml" >&2; exit 2; }
+fi
+export SDL_HOME_ARM
 if [[ "${SDL_TARGET_VESSEL:-flask}" == beaker2 ]]; then
   # The two-beaker cell (author, 2026-09-29):
   #   beaker1  on a bar 200 mm along x, 70 mm along y and 70 mm tall, whose

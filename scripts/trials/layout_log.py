@@ -29,7 +29,7 @@ def read_layout(path):
                 objs[m.group(1)] = {"xy": [float(m.group(2)), float(m.group(3))],
                                     "yaw_deg": float(m.group(4))}
             m = HOME.search(ln)
-            if m and home is None:
+            if m:   # the last: SDL_HOME_ARM (task.py _apply_home_arm) follows the seed's line
                 home = [float(v) for v in m.group(1).split(",")]
             m = FURNITURE.search(ln)
             if m:

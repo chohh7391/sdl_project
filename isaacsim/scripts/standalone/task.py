@@ -383,12 +383,34 @@ class Task(ABC, BaseTask):
                 print(f"[Task] SDL_SEED={_seed_env!r} is not an int; ignoring (nominal layout).")
         if self.seed is not None:
             self._randomize_layout(self.seed)
+        self._apply_home_arm()
         self._apply_measured_layout()
 
         self.scale_data = 0.0
         self.scale_gain = 50.0
 
         return
+
+    def _apply_home_arm(self):
+        """SDL_HOME_ARM="q1,...,q6" [rad]: the arm starts there, every seed.
+
+        For the real cell, whose plans start where the real arm stands: the
+        replay moves it to the plan's first configuration. With the Magbot stack
+        (2026-12-02, 157 mm longer than the old adapter) the seeded homes put the
+        AG-95 into the bench (seed 0: 45 mm below it), the arm blew up at the
+        first tool change and cuRobo refused j5 = -14 rad as the start. Applied
+        after the seed's draws, so the seed still places everything else alike.
+        Unset (the paper's runs), the seeded or nominal home is unchanged.
+        """
+        raw = os.environ.get("SDL_HOME_ARM", "").strip()
+        if not raw:
+            return
+        q = np.array([float(v) for v in raw.split(",")], dtype=float)
+        if q.shape != (6,) or not np.all(np.abs(q) <= 2.0 * np.pi):
+            raise ValueError("SDL_HOME_ARM wants 6 joint values in rad, got %r" % raw)
+        self._nominal_home_arm = q.copy()
+        self._home_arm = q.copy()
+        print(f"[Task] home_arm(rad) = {np.round(q, 4).tolist()} (SDL_HOME_ARM, every seed)")
 
     def _apply_bench_offset(self):
         """Drop the bench, and everything standing on it, by TABLE_Z_OFFSET.
@@ -1235,10 +1257,13 @@ class Task(ABC, BaseTask):
                     # it. The only calibration this costs is the tag->object z,
                     # one constant per vessel, like the tag's edge length.
                     if _tr is not None:
+                        # tag_mount.yaml names beaker and flask; beaker2 is the
+                        # same beaker asset, so it takes the beaker's height (a
+                        # missing key stopped every two-beaker boot here).
+                        _h = _tag_heights.get(_nm, _tag_heights["beaker"])
                         _v = _tr.Get()
-                        _tr.Set((_v[0], _v[1],
-                                 _v[2] + (_tag_heights[_nm] - _wz)))
-                        _wz = _tag_heights[_nm]
+                        _tr.Set((_v[0], _v[1], _v[2] + (_h - _wz)))
+                        _wz = _h
                 elif _tag_mount == "clear":
                     _phi = self._clear_tag_angle(_nm)
                     if _phi is not None and _tr is not None:
@@ -1620,9 +1645,15 @@ class Task(ABC, BaseTask):
             "ft_data": ft_data,
             "scale_data": scale_data if scale_data is not None else 0.0,
         }
+        # The obstacle beakers too: a tool change rebuilds the scene from these
+        # (set_object), and without them it died on KeyError 'beaker3'.
+        for name in getattr(self, "obstacle_beakers", ()):
+            pos, ori = getattr(self, name).get_world_pose()
+            observations["current_positions"][name] = pos
+            observations["current_orientations"][name] = ori
 
         return observations
-    
+
     def compute_scale_data(self, wrist_angle, default_beaker_position, current_beaker_position):
         try:
             beaker_start_pos = np.array(default_beaker_position)

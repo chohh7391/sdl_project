@@ -195,7 +195,9 @@ pouring_controller:
       # Magbot (fr5_stage1.config.yaml tool_changer.camera_mount_deg), its 4 mm
       # ring makes this 0.4456, and hand_boxes' four z values +0.004: nothing
       # here switches with the mount, so edit both by hand when it goes on.
-      grasp_depth: 0.4416
+      # 2026-12-04: the ring mount (hardware/d435_ring_mount) is ON, a 6 mm ring
+      # between the flange and the Fairino adapter: 0.4416 + 0.006.
+      grasp_depth: 0.4476
       max_depth_error: 0.04
       approach_axis_in_ee: [0.0, 0.0, 1.0]
       # A beaker measured upright at its grasp may lean this much by the time
@@ -313,9 +315,10 @@ pouring_controller:
       # below the lip; these boxes are all that keeps it off the rim.
       # Shifted out from the bare AG-95 (190.4-300.8 mm) by whatever the
       # gripper sits on: 15 mm on the adapter flange (2026-09-29, 205.4-315.8),
-      # 171.6 mm on the Magbot tool changer (2026-12-02, grasp_depth above).
-      hand_boxes: [0.025, -0.020, 0.3620, 0.045, 0.020, 0.4724,
-                   -0.045, -0.020, 0.3620, -0.025, 0.020, 0.4724]
+      # 171.6 mm on the Magbot tool changer (2026-12-02, grasp_depth above),
+      # and +6 mm for the D435 ring mount's ring (2026-12-04).
+      hand_boxes: [0.025, -0.020, 0.3680, 0.045, 0.020, 0.4784,
+                   -0.045, -0.020, 0.3680, -0.025, 0.020, 0.4784]
       # Damped least squares on the COMMAND, like task_space_ik_controller. The
       # tolerance must stay well inside lip_gap: it is how far off the path the
       # arm may be and still count as on it.

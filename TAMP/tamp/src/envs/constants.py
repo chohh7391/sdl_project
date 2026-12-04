@@ -69,7 +69,9 @@ _GLASSWARE = {
         "flask_mouth_dia": 0.064,   # the hollow box's clear opening
     },
     "real": {
-        # The beaker MEASURES 50 x 50 x 70 mm (author, 2026-09-23). It is
+        # The beaker MEASURES 50 x 50 x 70 mm (author, 2026-09-23); re-measured
+        # 2026-12-04 at 54 mm across the body (60 at the rim band), so the
+        # planner takes 54 (author). It is
         # modelled 10 mm SHORTER than that on purpose: its upper part tapers, so
         # the parallel fingers need to close below the taper, and the sampler
         # draws the pinch height from the modelled body. Shortening the model
@@ -78,7 +80,7 @@ _GLASSWARE = {
         #
         # Earlier values here were 72 mm (from the purchase note) and 90 mm
         # (a mis-measurement); both are superseded.
-        "beaker": [0.05, 0.05, 0.060],
+        "beaker": [0.054, 0.054, 0.060],
         "flask": [FLASK_BODY_DIA_M, FLASK_BODY_DIA_M, 0.160],
         "flask_mouth_dia": FLASK_MOUTH_DIA_M,
     },
@@ -93,15 +95,15 @@ _GLASSWARE = {
 # outer width less the simulator's hollow-collider walls.
 _GLASSWARE["legacy"]["beaker2"] = list(_GLASSWARE["legacy"]["beaker"])
 _GLASSWARE["legacy"]["beaker2_mouth_dia"] = _GLASSWARE["legacy"]["beaker"][0] - 2 * VESSEL_WALL_M
-_GLASSWARE["real"]["beaker2"] = [0.05, 0.05, 0.070]
-_GLASSWARE["real"]["beaker2_mouth_dia"] = 0.05 - 2 * VESSEL_WALL_M
+_GLASSWARE["real"]["beaker2"] = [0.054, 0.054, 0.070]
+_GLASSWARE["real"]["beaker2_mouth_dia"] = 0.054 - 2 * VESSEL_WALL_M
 
 # Round two's third beaker (Access-2026-51865: beakers A, B, C = beaker1/2/3 on
 # tags 0/1/2). In the transfer it is neither poured from nor into: an OBSTACLE,
 # standing where perception put it, on the riser bar or on the bench. Same kind
 # of beaker as beaker2, modelled at its measured height for the same reason.
 _GLASSWARE["legacy"]["beaker3"] = list(_GLASSWARE["legacy"]["beaker2"])
-_GLASSWARE["real"]["beaker3"] = [0.05, 0.05, 0.070]
+_GLASSWARE["real"]["beaker3"] = [0.054, 0.054, 0.070]
 
 #: Beakers the two-beaker scene can carry as obstacles besides its two vessels.
 OBSTACLE_BEAKERS = ("beaker3",)

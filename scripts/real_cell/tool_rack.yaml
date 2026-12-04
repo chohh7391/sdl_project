@@ -21,13 +21,15 @@
 # line_speed / joint_speed: what dock, undock and change run a slot at unless --approach-speed /
 # --joint-speed say otherwise. 2026-12-04: stir_rod 40 mm/s, 0.5 rad/s (12 commands at 34-36 s);
 # ag95 doubled to the same at the author's request, not yet run at it (20 mm/s, 0.25: about 50 s).
+# 2026-12-04: both docked poses 2 mm UP for the D435 ring mount's 6 mm ring in place of the old
+# mount's 4 mm one (the stack is 2 mm longer). Before: ag95 [0.551543, -2.263693, -1.001853, -1.441161, 1.532185, 2.136136], stir_rod [-0.342878, -2.174968, -1.244362, -1.293055, 1.570793, 2.125550].
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
 settle_s: 0.5
 slots:
   ag95:
-    docked: [0.551543, -2.263693, -1.001853, -1.441161, 1.532185, 2.136136]
+    docked: [0.551543, -2.263014, -0.9979, -1.445792, 1.532185, 2.136136]
     approach:
     - [0.0, 0.0, 0.08]
     - [-0.076, 0.0, 0.0]
@@ -42,7 +44,7 @@ slots:
     line_speed: 0.04
     joint_speed: 0.5
   stir_rod:
-    docked: [-0.342878, -2.174968, -1.244362, -1.293055, 1.570793, 2.12555]
+    docked: [-0.342878, -2.173616, -1.241311, -1.297458, 1.570793, 2.12555]
     approach:
     - [0.0, 0.0, 0.0035]
     - [-0.082, 0.0, 0.0]
