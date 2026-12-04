@@ -50,9 +50,10 @@ neither MoveIt nor the planning scene knows the rack, so the legs must leave
 the flange clear of it first.
 
 Each line runs on the trajectory controller at a cosine speed profile peaking
-at --approach-speed (default 20 mm/s: 8 cm in 6.3 s), and stops at its end, so
-a path turns its corners at rest. MoveIt moves (goto, home, the way to a slot)
-last at least the furthest joint's travel over --joint-speed (default 0.25 rad/s). The Magbot pulses go out through the
+at --approach-speed (default: the slot's line_speed in the rack file, else 20 mm/s:
+8 cm in 6.3 s), and stops at its end, so a path turns its corners at rest. MoveIt
+moves (goto, home, the way to a slot) last at least the furthest joint's travel
+over --joint-speed (default: the slot's joint_speed, else 0.25 rad/s). The Magbot pulses go out through the
 core's /tool_io_controller/tool_io (a bringup with tool_io on); the arm stands
 still for them. Nothing confirms the coupling: watch it, and the log records
 what was commanded. --offline plans on the description expanded from xacro
@@ -116,9 +117,10 @@ def save_rack(path, rack):
                 old.append(line)
         if old:
             head = ''.join(old)
+    # Dump first: a value yaml cannot represent must not leave the file half written.
+    body = yaml.safe_dump(rack, sort_keys=False, default_flow_style=None)
     with open(path, 'w') as f:
-        f.write(head)
-        yaml.safe_dump(rack, f, sort_keys=False, default_flow_style=None)
+        f.write(head + body)
 
 
 #: At the docked pose already, within this on every joint [rad]: undock pulses where it stands.
@@ -454,10 +456,12 @@ def main():
     ap.add_argument('--press', type=float, default=0.0, metavar='M',
                     help='teach: undock locks this far below docked [m], then comes back up')
     ap.add_argument('--via', choices=['moveit', 'direct'], default='moveit')
-    ap.add_argument('--approach-speed', type=float, default=0.020, help='peak speed on the line [m/s]')
-    ap.add_argument('--joint-speed', type=float, default=0.25,
+    ap.add_argument('--approach-speed', type=float, default=None,
+                    help='peak speed on the line [m/s] (default: the slot\'s line_speed, else 0.020)')
+    ap.add_argument('--joint-speed', type=float, default=None,
                     help='MoveIt (goto, home, the way to a slot): the joint that moves furthest goes no'
-                         ' faster than this [rad/s]; the bringup\'s MoveIt scaling may still slow it')
+                         ' faster than this [rad/s] (default: the slot\'s joint_speed, else 0.25);'
+                         ' the bringup\'s MoveIt scaling may still slow it')
     ap.add_argument('--home', action='store_true', help='dock/undock/change: end at the registry\'s task home')
     ap.add_argument('--dry-run', action='store_true', help='plan and print, move nothing')
     ap.add_argument('--offline', action='store_true', help='plan on the xacro description, no robot')
@@ -492,11 +496,21 @@ def main():
         by = [float(v) for v in (a.by or '').split(',') if v.strip()]
         if len(by) != 3 or not 0.0005 <= math.dist([0, 0, 0], by) <= 0.25:
             ap.error('line --by X,Y,Z, 0.5 mm to 0.25 m')
-    if not 0.001 <= a.approach_speed <= 0.05:
-        ap.error('--approach-speed is 0.001-0.05 m/s')
-    if not 0.05 <= a.joint_speed <= 1.0:
-        ap.error('--joint-speed is 0.05-1.0 rad/s')
     rack = load_rack(a.rack)
+
+    def speeds(name=None):
+        """(line m/s, joint rad/s): the option, else the slot's line_speed / joint_speed, else 0.020 / 0.25."""
+        slot = rack['slots'].get(name) or {}
+        line_speed = a.approach_speed or float(slot.get('line_speed') or 0.020)
+        joint_speed = a.joint_speed or float(slot.get('joint_speed') or 0.25)
+        if not 0.001 <= line_speed <= 0.05:
+            sys.exit('line speed %.3f m/s: it is 0.001-0.05 m/s' % line_speed)
+        if not 0.05 <= joint_speed <= 1.0:
+            sys.exit('joint speed %.3f rad/s: it is 0.05-1.0 rad/s' % joint_speed)
+        return line_speed, joint_speed
+
+    for name in [None] + list(a.slots if a.command != 'teach' else []):
+        speeds(name)   # refuse a bad value before anything moves
     for name in a.slots if a.command != 'teach' else []:
         if name not in rack['slots']:
             sys.exit('slot %s is not taught in %s (taught: %s)' % (name, a.rack, sorted(rack['slots'])))
@@ -506,7 +520,8 @@ def main():
         return 0 if show(model, data, fid, rack, a.slots or sorted(rack['slots'])) else 1
 
     cell = Cell(a.via)
-    cell.joint_speed = a.joint_speed
+    first = a.slots[0] if a.slots and a.command != 'teach' else None
+    line_speed, cell.joint_speed = speeds(first)
     log = Log(LOG)
     try:
         if a.command == 'teach':
@@ -556,7 +571,7 @@ def main():
                 return 0
             cell.trajectory_controller()
             mm = 1000 * math.dist([0, 0, 0], by)
-            t = flange_path.cosine_times(mm / 1000.0, len(path), a.approach_speed)
+            t = flange_path.cosine_times(mm / 1000.0, len(path), line_speed)
             cell.follow(path, t)
             log.row('line', '', 'line %s' % by, True, '%.1f mm in %.1f s' % (mm, t[-1]))
             return 0
@@ -579,7 +594,7 @@ def main():
             if a.dry_run:
                 return 0
             cell.trajectory_controller()
-            t = flange_path.cosine_times(n, len(points), a.approach_speed)
+            t = flange_path.cosine_times(n, len(points), line_speed)
             cell.follow(points, t)
             log.row('leg', a.slots[0], '%s %d %s' % (a.path, a.k, a.way), True, '%.1f mm in %.1f s' % (1000 * n, t[-1]))
             return 0
@@ -595,12 +610,13 @@ def main():
         if a.command == 'show' or a.dry_run:
             return 0 if show(model, data, fid, rack, a.slots or sorted(rack['slots'])) else 1
         if a.command == 'dock':
-            couple(cell, model, data, fid, rack, a.slots[0], False, a.approach_speed, log, 'dock')
+            couple(cell, model, data, fid, rack, a.slots[0], False, line_speed, log, 'dock')
         elif a.command == 'undock':
-            couple(cell, model, data, fid, rack, a.slots[0], True, a.approach_speed, log, 'undock')
+            couple(cell, model, data, fid, rack, a.slots[0], True, line_speed, log, 'undock')
         else:
-            couple(cell, model, data, fid, rack, a.slots[0], False, a.approach_speed, log, 'change')
-            couple(cell, model, data, fid, rack, a.slots[1], True, a.approach_speed, log, 'change')
+            couple(cell, model, data, fid, rack, a.slots[0], False, line_speed, log, 'change')
+            line_speed, cell.joint_speed = speeds(a.slots[1])
+            couple(cell, model, data, fid, rack, a.slots[1], True, line_speed, log, 'change')
         if a.home:
             go_home(cell, rack, log, a.command)
         return 0

@@ -335,3 +335,26 @@ PYTHONNOUSERSITE=1 python3 tool_change.py leg stir_rod approach 1 out    # 1 →
 PYTHONNOUSERSITE=1 python3 tool_change.py dock stir_rod --home --approach-speed 0.04 --joint-speed 0.5
 PYTHONNOUSERSITE=1 python3 tool_change.py undock stir_rod --home --approach-speed 0.04 --joint-speed 0.5
 ```
+
+**반복 시험 (막대 툴, 2026-12-04 12:51–12:58).** 위 두 명령을 번갈아 5사이클 돌렸다. 10개 명령이 모두 성공했고,
+각각 33.9–35.9 s였다. 펄스는 모두 code 0이다. 결합은 센서가 없어서 작성자가 눈으로 본다.
+
+**막대 툴 ↔ AG-95 번갈아 (2026-12-04 오후).**
+- AG-95 결합 자세를 +x로 2 mm 더 옮겼다(작성자: dock이 포크 끝까지 들어가지 않았다). 그 뒤 undock과 dock 모두 성공했다.
+- 슬롯마다 속도를 `tool_rack.yaml`에 둔다(`line_speed`, `joint_speed`). dock, undock, change가 이 값을 기본으로 쓰고, 명령줄 옵션이 있으면 그쪽이 우선한다.
+- AG-95를 2배(40 mm/s, 0.5 rad/s)로 올렸다. undock 33.5 s, dock 33.6 s로 둘 다 성공했다(1배일 때 약 50 s).
+- AG-95 release를 2 mm 높였다(작성자). docked를 2 mm 올리고 `press: 0.002`를 두어, undock은 예전 높이에서 lock한다.
+  entry와 exit의 첫 구간을 2 mm씩 줄여서 미끄러져 들어가고 나오는 높이는 그대로다.
+  2배 속도로 undock 33.2 s, dock 33.5 s, 둘 다 성공했다. **그 뒤 작성자가 취소해서 되돌렸다**(press 없음, 4 / 4.3 mm).
+
+**바로 바꾸기 `change` (2026-12-04 13:14–13:26).** 작성자 요청: 한 툴을 놓은 뒤 home을 거치지 않고 다른 툴로 바로 간다.
+`change A B --home`은 A를 dock하고, 빈 master가 A 거치대를 빠져나온 자리에서 MoveIt으로 B의 approach 끝까지 간 뒤 B를 undock하고 home으로 간다.
+
+```bash
+PYTHONNOUSERSITE=1 python3 tool_change.py change stir_rod ag95 --home
+PYTHONNOUSERSITE=1 python3 tool_change.py change ag95 stir_rod --home
+```
+
+- 두 방향을 번갈아 5사이클 + 첫 1회, 모두 11번 돌렸다. 모두 성공했고 펄스는 모두 code 0이었다.
+- 한 번에 55.7–57.7 s 걸렸다. 거치대 사이 이동은 5 s였다(dock과 undock을 home 거쳐 따로 하면 약 68 s).
+- MoveIt은 거치대를 모른다. 거치대 사이 경로는 작성자가 지켜보며 확인했다.

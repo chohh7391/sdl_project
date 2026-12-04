@@ -16,13 +16,18 @@
 # z 0.181 on its axis), at the author's request; the loaded dock and release went in at it.
 # Empty or loaded, the flange moves 3.5 mm over the stop lips, 82 mm along x (the design's
 # 52 mm was not enough) and 120 mm up (wrist3 z 0.517 for MoveIt).
+# ag95 docked moved 2 mm more along +x (author, 2026-12-04, after cycle 1 C: the dock left the AG-95
+# short of the fork); before it was [0.552915, -2.258599, -1.010452, -1.437710, 1.532177, 2.137509].
+# line_speed / joint_speed: what dock, undock and change run a slot at unless --approach-speed /
+# --joint-speed say otherwise. 2026-12-04: stir_rod 40 mm/s, 0.5 rad/s (12 commands at 34-36 s);
+# ag95 doubled to the same at the author's request, not yet run at it (20 mm/s, 0.25: about 50 s).
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
 settle_s: 0.5
 slots:
   ag95:
-    docked: [0.552915, -2.258599, -1.010452, -1.43771, 1.532177, 2.137509]
+    docked: [0.551543, -2.263693, -1.001853, -1.441161, 1.532185, 2.136136]
     approach:
     - [0.0, 0.0, 0.08]
     - [-0.076, 0.0, 0.0]
@@ -34,6 +39,8 @@ slots:
     - [0.0, 0.0, 0.004]
     - [-0.126, 0.0, 0.0]
     - [0.0, 0.0, 0.0803]
+    line_speed: 0.04
+    joint_speed: 0.5
   stir_rod:
     docked: [-0.342878, -2.174968, -1.244362, -1.293055, 1.570793, 2.12555]
     approach:
@@ -44,4 +51,6 @@ slots:
     - [0.0, 0.0, 0.0035]
     - [-0.082, 0.0, 0.0]
     - [0.0, 0.0, 0.12]
+    line_speed: 0.04
+    joint_speed: 0.5
 home: [-0.0836, -1.1262, -1.8654, -1.7209, 1.5708, 0.0849]
