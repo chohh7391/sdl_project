@@ -7,7 +7,7 @@ import rclpy just to reuse a regex.
 """
 import re
 
-LAYOUT = re.compile(r"\[Task\]\s+(beaker2|beaker|flask|magnet|box|stirrer)\s+"
+LAYOUT = re.compile(r"\[Task\]\s+(beaker2|beaker3|beaker|flask|magnet|box|stirrer)\s+"
                     r"xy=\(([-\d.]+),([-\d.]+)\)\s+yaw=([-\d.]+)deg")
 HOME = re.compile(r"\[Task\]\s+home_arm\(rad\) = \[([-\d.,\s]+)\]")
 # Furniture the scene stands vessels on -- the balance under the pour target,
@@ -15,7 +15,7 @@ HOME = re.compile(r"\[Task\]\s+home_arm\(rad\) = \[([-\d.,\s]+)\]")
 # up or the vessels are at the wrong height, so they are recovered too. One
 # pattern for both: they are printed identically and naming them separately is
 # how the riser came to be missing from a delivered file.
-FURNITURE = re.compile(r"\[Task\]\s+(scale|riser|tag_beaker2|tag_beaker)\s+xy=\(([-\d.]+),\s*([-\d.]+)\)\s+"
+FURNITURE = re.compile(r"\[Task\]\s+(scale|riser|tag_beaker2|tag_beaker3|tag_beaker|rack_\w+)\s+xy=\(([-\d.]+),\s*([-\d.]+)\)\s+"
                        r"yaw=([-\d.]+)deg\s+dims=\[([-\d.,\s]+)\]")
 
 

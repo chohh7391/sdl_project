@@ -7,7 +7,8 @@ from cutamp.envs import TAMPEnvironment
 from envs.constants import (PLANNER_Z_LIFT, vessel_dims, scale_dims,
                             scale_pose_from_pan, SCALE_TOP_M,
                             TABLE_Z_OFFSET, BEAKER_RISER_M,
-                            BEAKER_RISER_XY_M, BEAKER_RISER_Y_M, TAG_PLATE_DIMS_M)
+                            BEAKER_RISER_XY_M, BEAKER_RISER_Y_M, TAG_PLATE_DIMS_M,
+                            rack_boxes)
 from envs.transfer import load_transfer_env
 from envs.stir import load_stir_env
 from envs.default import load_default_env
@@ -58,6 +59,12 @@ ENTITIES = {
                          dims=list(TAG_PLATE_DIMS_M), color=[40, 40, 40]),
     "tag_beaker2": Cuboid(name="tag_beaker2", pose=[0.0, 0.0, 0.0, *unit_quat],
                           dims=list(TAG_PLATE_DIMS_M), color=[40, 40, 40]),
+    # Round two's third beaker, an obstacle in the transfer, and its plate
+    # (envs.constants.obstacle_beakers). Posed by the simulator; referenced only
+    # when the run's SDL_LAYOUT_XY places it.
+    "beaker3": Cuboid(name="beaker3", pose=[0.0, 0.0, 0.0, *unit_quat], dims=vessel_dims("beaker3"), color=[255, 0, 0]),
+    "tag_beaker3": Cuboid(name="tag_beaker3", pose=[0.0, 0.0, 0.0, *unit_quat],
+                          dims=list(TAG_PLATE_DIMS_M), color=[40, 40, 40]),
     "box_goal" : Cuboid(name="box_goal", pose=[0.0, 0.0, 0.0, *unit_quat], dims=[0.15, 0.15, 0.01], color=[0, 255, 0]),
 
     # Regions
@@ -70,6 +77,12 @@ ENTITIES = {
     "obstacle_1": Cuboid(name="obstacle_1", pose=[0.0, 0.0, 0.0, *unit_quat], dims=[0.07, 0.07, 0.1], color=[255, 0, 255]),
     "obstacle_2": Cuboid(name="obstacle_2", pose=[0.0, 0.0, 0.0, *unit_quat], dims=[0.07, 0.07, 0.1], color=[255, 0, 255]),
 }
+
+
+# The tool racks at the bench edge (envs.constants.rack_boxes, SDL_RACK_BOXES),
+# each one static box that also covers the tool hanging in it.
+for _name, (_centre, _dims) in rack_boxes().items():
+    ENTITIES[_name] = Cuboid(name=_name, pose=[*_centre, *unit_quat], dims=list(_dims), color=[120, 120, 160])
 
 
 class TAMPEnvManager:

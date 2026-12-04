@@ -96,6 +96,55 @@ _GLASSWARE["legacy"]["beaker2_mouth_dia"] = _GLASSWARE["legacy"]["beaker"][0] - 
 _GLASSWARE["real"]["beaker2"] = [0.05, 0.05, 0.070]
 _GLASSWARE["real"]["beaker2_mouth_dia"] = 0.05 - 2 * VESSEL_WALL_M
 
+# Round two's third beaker (Access-2026-51865: beakers A, B, C = beaker1/2/3 on
+# tags 0/1/2). In the transfer it is neither poured from nor into: an OBSTACLE,
+# standing where perception put it, on the riser bar or on the bench. Same kind
+# of beaker as beaker2, modelled at its measured height for the same reason.
+_GLASSWARE["legacy"]["beaker3"] = list(_GLASSWARE["legacy"]["beaker2"])
+_GLASSWARE["real"]["beaker3"] = [0.05, 0.05, 0.070]
+
+#: Beakers the two-beaker scene can carry as obstacles besides its two vessels.
+OBSTACLE_BEAKERS = ("beaker3",)
+
+
+def obstacle_beakers():
+    """The obstacle beakers this run places: those SDL_LAYOUT_XY names.
+
+    Only the two-beaker cell (SDL_TARGET_VESSEL=beaker2) has them, and each
+    stands only where perception measured it -- there is no default place for an
+    obstacle, so a run that does not name one has none.
+    """
+    if target_vessel() != "beaker2":
+        return ()
+    named = {item.split(":", 1)[0].strip()
+             for item in _os.environ.get("SDL_LAYOUT_XY", "").split(";") if ":" in item}
+    return tuple(n for n in OBSTACLE_BEAKERS if n in named)
+
+
+def rack_boxes():
+    """{name: (centre_xyz, dims_xyz)} of the tool racks, from SDL_RACK_BOXES.
+
+    SDL_RACK_BOXES="rack_ag95:cx,cy,cz,dx,dy,dz;rack_stir:..." (base_link, m):
+    each rack as one axis-aligned box that also covers the tool hanging in it,
+    a static obstacle in the simulator and the planner alike. Unset, none.
+    """
+    out = {}
+    for item in _os.environ.get("SDL_RACK_BOXES", "").split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            name, vals = item.split(":", 1)
+            nums = [float(v) for v in vals.split(",")]
+        except ValueError:
+            raise ValueError("SDL_RACK_BOXES entry %r is not name:cx,cy,cz,dx,dy,dz" % item)
+        name = name.strip()
+        if not name.startswith("rack_") or len(nums) != 6 or min(nums[3:]) <= 0.0:
+            raise ValueError("SDL_RACK_BOXES entry %r: a rack_* name and cx,cy,cz,dx,dy,dz with dims > 0"
+                             % item)
+        out[name] = (nums[:3], nums[3:])
+    return out
+
 #: The vessels that can stand on the balance as the pour target.
 TARGET_VESSELS = ("flask", "beaker2")
 
@@ -315,7 +364,7 @@ def riser_xy():
 TAG_PLATE_DIMS_M = [0.088, 0.088, 0.002]
 TAG_PLATE_OFFSET_M = 0.110
 #: Planner/simulator entity name of each vessel's plate.
-TAG_PLATE_OF = {"beaker": "tag_beaker", "beaker2": "tag_beaker2"}
+TAG_PLATE_OF = {"beaker": "tag_beaker", "beaker2": "tag_beaker2", "beaker3": "tag_beaker3"}
 
 
 def tag_plate_bearings():

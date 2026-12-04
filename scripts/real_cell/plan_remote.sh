@@ -47,6 +47,15 @@
 #   (FLASK_RIM_Z_M, 0.180, measured 2026-09-23). The controller has no receiver of
 #   its own: a pour goal without one is refused. beaker1's perceived bottom centre
 #   is the replay's grasp marker (replay_pour_grasp_marker).
+#   --from D --to E round two's three beakers (beaker1/2/3 = A/B/C, tags 0/1/2,
+#                   sdl_cell_tasks three_beakers.yaml): pour from D into E; the
+#                   third beaker is an obstacle where perception put it. D is the
+#                   planner's "beaker" (it must stand on the riser bar), E its
+#                   "beaker2" (on the balance pan), the third its "beaker3" (on
+#                   the bar or the bench). Implies --beakers; the pose node must
+#                   run on three_beakers.yaml (PN64: perception_nuc.launch.py).
+#                   The replay pours from D: relay its pose as held_beaker,
+#                     ros2 run sdl_cell_tasks held_vessel_relay --ros-args -p source:=D
 #   --plate1 DEG, --plate2 DEG
 #                   two-beaker cell: the bearing (base frame, from the vessel's
 #                   axis) of each beaker's tag-mount plate, an obstacle beside
@@ -138,7 +147,7 @@ status() {
 die() { echo "plan_remote: $*" >&2; status "STOPPED: ${1%%$'\n'*}"; exit 1; }
 
 BEAKER="" BEAKER_Z="" FLASK="" BEAKER2="" BEAKER2_Z="" RECEIVER="" GRASP_MARKER=""
-PLATE1="" PLATE2="" TARGET=flask PERCEIVE=0
+PLATE1="" PLATE2="" PLATE3="" BEAKER3="" TARGET=flask PERCEIVE=0 FROM="" TO="" OTHER=""
 MATERIAL="" GRAMS="" FLOW="" POUR_TIMEOUT="" HOME_VIA=moveit RECOVER=1
 MODE=new STAMP="" REPLAY=0 YES=1 SEEDS=() FORCE_RECOVER=() USE_SEED= REPEAT=1 GRASP_ONLY=0 MEASURE_ONLY=0
 while [[ $# -gt 0 ]]; do
@@ -147,6 +156,8 @@ while [[ $# -gt 0 ]]; do
                 die "$1: a beaker's position comes from perception only (--perceive)" ;;
     --flask|--pan)      FLASK="${2:?$1 X,Y}"; shift 2 ;;
     --beakers)  TARGET=beaker2; shift ;;
+    --from)     FROM="${2:?--from beaker1|beaker2|beaker3}"; TARGET=beaker2; shift 2 ;;
+    --to)       TO="${2:?--to beaker1|beaker2|beaker3}"; TARGET=beaker2; shift 2 ;;
     --plate1)   PLATE1="${2:?--plate1 DEG}"; TARGET=beaker2; shift 2 ;;
     --plate2)   PLATE2="${2:?--plate2 DEG}"; TARGET=beaker2; shift 2 ;;
     --perceive) PERCEIVE=1; shift ;;
@@ -185,8 +196,19 @@ esac
 [[ -z "$FLOW" ]] || python3 -c "import sys; sys.exit(not 0 <= float(sys.argv[1]) <= 1)" "$FLOW" 2>/dev/null \
   || die "--flow-index must be in 0..1"
 
+if [[ -n "$FROM$TO" ]]; then
+  [[ -n "$FROM" && -n "$TO" ]] || die "--from and --to go together"
+  for v in "$FROM" "$TO"; do
+    [[ $v =~ ^beaker[123]$ ]] || die "--from/--to name beaker1, beaker2 or beaker3, not $v"
+  done
+  [[ "$FROM" != "$TO" ]] || die "--from and --to are the same beaker ($FROM)"
+  for v in beaker1 beaker2 beaker3; do [[ $v == "$FROM" || $v == "$TO" ]] || OTHER=$v; done
+  CELL_TABLE="${CELL_TABLE_THREE:-$CELL_TP/perception/three_beakers.yaml}"
+  echo "=== three beakers: pour from $FROM (planner: beaker) into $TO (beaker2); $OTHER is an obstacle (beaker3)"
+fi
 if [[ $MODE == new && $PERCEIVE == 1 ]]; then
   names=(beaker1); [[ $TARGET == beaker2 ]] && names+=(beaker2)
+  [[ -n "$FROM" ]] && names=(beaker1 beaker2 beaker3)
   ros_env() { set +u; source /opt/ros/humble/setup.bash && source "$CELL_WS/install/setup.bash"; }
   echo "=== perceiving ${names[*]} with the standing cameras (side_1 + side_2, fused)"
   status "perceiving ${names[*]} with side_1 + side_2 (fused)"
@@ -248,42 +270,49 @@ PY
       "(log $rlog)"
     for _ in $(seq 1 10); do kill -0 "$mpid" 2>/dev/null || break; sleep 1; done
     kill "$mpid" 2>/dev/null; wait "$mpid" 2>/dev/null
-    grep -a -E '^(beaker1|beaker2): ' "$rlog" | tail -4
+    grep -a -E '^(beaker1|beaker2|beaker3): ' "$rlog" | tail -6
     measured="$measured"$'\n'"$(cat "$rout")"; rm -f "$rout"
     for n in "${missing[@]}"; do
       grep -q "^$n " <<< "$measured" || die "occlusion recovery did not find $n either (see $rlog)"
     done
   fi
+  # Roles: the planner pours from "beaker" into "beaker2", past "beaker3". The
+  # two-beaker cell is beaker1 -> beaker2; --from/--to choose among three.
+  src="${FROM:-beaker1}" dst="${TO:-beaker2}"
   while read -r name x y z bearing; do
     case "$name" in
-      beaker1) BEAKER="$x,$y"; BEAKER_Z="$z"; [[ -n "$PLATE1" ]] || PLATE1="$bearing" ;;
-      beaker2) BEAKER2="$x,$y"; BEAKER2_Z="$z"; [[ -n "$PLATE2" ]] || PLATE2="$bearing" ;;
+      "$src")   BEAKER="$x,$y"; BEAKER_Z="$z"; [[ -n "$PLATE1" ]] || PLATE1="$bearing" ;;
+      "$dst")   BEAKER2="$x,$y"; BEAKER2_Z="$z"; [[ -n "$PLATE2" ]] || PLATE2="$bearing" ;;
+      "$OTHER") BEAKER3="$x,$y"; [[ -n "$PLATE3" ]] || PLATE3="$bearing" ;;
     esac
-  done <<< "$(grep -E '^beaker[12] ' <<< "$measured")"
+  done <<< "$(grep -E '^beaker[123] ' <<< "$measured")"
 fi
 if [[ $MEASURE_ONLY == 1 ]]; then
   [[ $PERCEIVE == 1 ]] || die "--measure-only measures: give --perceive"
-  echo "=== measured: beaker1 ${BEAKER:-not seen} z ${BEAKER_Z:--} plate ${PLATE1:--} deg;" \
-       "beaker2 ${BEAKER2:-not seen} z ${BEAKER2_Z:--} plate ${PLATE2:--} deg"
+  echo "=== measured: ${src} ${BEAKER:-not seen} z ${BEAKER_Z:--} plate ${PLATE1:--} deg;" \
+       "${dst} ${BEAKER2:-not seen} z ${BEAKER2_Z:--} plate ${PLATE2:--} deg" \
+       "${OTHER:+; $OTHER ${BEAKER3:-not seen} plate ${PLATE3:--} deg}"
   status "measured, not planned (--measure-only)"
   exit 0
 fi
 if [[ $MODE == new ]]; then
   [[ $PERCEIVE == 1 ]] || die "the beakers' positions come from perception only: use --perceive"
-  [[ -n "$BEAKER" ]] || die "beaker1 was not perceived; nothing stands in for it"
-  [[ $TARGET != beaker2 || -n "$BEAKER2" ]] || die "beaker2 was not perceived; nothing stands in for it"
+  [[ -n "$BEAKER" ]] || die "${FROM:-beaker1} was not perceived; nothing stands in for it"
+  [[ $TARGET != beaker2 || -n "$BEAKER2" ]] || die "${TO:-beaker2} was not perceived; nothing stands in for it"
+  [[ -z "$OTHER" || -n "$BEAKER3" ]] || die "$OTHER was not perceived; an obstacle is planned only where it is seen"
   # The replay grasps beaker1 where it was perceived, and measures the grasp there.
   GRASP_MARKER="$BEAKER,$BEAKER_Z"
 fi
-for v in "$BEAKER" "$FLASK" "$BEAKER2"; do
+for v in "$BEAKER" "$FLASK" "$BEAKER2" "$BEAKER3"; do
   [[ -z "$v" || "$v" =~ ^-?[0-9.]+,-?[0-9.]+$ ]] || die "position must be X,Y in metres: $v"
 done
-for v in "$PLATE1" "$PLATE2"; do
+for v in "$PLATE1" "$PLATE2" "$PLATE3"; do
   [[ -z "$v" || "$v" =~ ^-?[0-9.]+$ ]] || die "a plate bearing is degrees: $v"
 done
 plates=""
 [[ -n "$PLATE1" ]] && plates="beaker:$PLATE1"
 [[ -n "$PLATE2" ]] && plates="${plates:+$plates;}beaker2:$PLATE2"
+[[ -n "$PLATE3" && -n "$BEAKER3" ]] && plates="${plates:+$plates;}beaker3:$PLATE3"
 PAN="${FLASK:-0.520,0.320}"   # record_transfer_real.sh's default pan
 if [[ -n "$BEAKER2" ]]; then
   # beaker2 is planned, and poured into, where it was perceived. It only has to
@@ -353,13 +382,14 @@ $dirty" >&2
   layout=""
   [[ -n "$BEAKER" ]] && layout="beaker:$BEAKER"
   [[ -n "$BEAKER2" ]] && layout="${layout:+$layout;}beaker2:$BEAKER2"
+  [[ -n "$BEAKER3" ]] && layout="${layout:+$layout;}beaker3:$BEAKER3"
   [[ -n "$layout" ]] && envs+=("SDL_LAYOUT_XY=$layout")
   [[ -n "$FLASK" ]] && envs+=("SDL_SCALE_PAN_XY=$FLASK")
   [[ $TARGET == beaker2 ]] && envs+=("SDL_TARGET_VESSEL=beaker2")
   [[ -n "$plates" ]] && envs+=("SDL_TAG_PLATES=$plates")
   for k in SDL_TABLE_Z_M SDL_BEAKER_RISER_M SDL_BEAKER_RISER_XY_M SDL_BEAKER_RISER_Y_M SDL_RISER_XY \
            SDL_SCALE_TOP_M SDL_SCALE_BODY_BEARING_DEG SDL_GRIPPER_FLANGE_M SDL_GRIPPER_FLANGE_RADIUS_M \
-           SDL_WRIST_CAMERA_MOUNT_DEG SDL_GRASP_BETA_MIN_DEG SDL_GRASP_BETA_MAX_DEG \
+           SDL_RACK_BOXES SDL_WRIST_CAMERA_MOUNT_DEG SDL_GRASP_BETA_MIN_DEG SDL_GRASP_BETA_MAX_DEG \
            SDL_GRASP_H_FRAC PLAN_TIMEOUT CUDA_VISIBLE_DEVICES; do
     [[ -n "${!k:-}" ]] && envs+=("$k=${!k}")
   done
@@ -389,7 +419,8 @@ LOCAL="$(eval echo "$(rpath "$RUNS/$STAMP")")"
 mkdir -p "$LOCAL"
 # What THIS side asked for, so the check below can tell a request that never
 # reached the planner from one that did (SCENE_ENV.txt alone shows only the latter).
-[[ $MODE == new ]] && printf '%s\n' "${envs[@]}" "HOST=$HOST" "RECEIVER_RIM=$RECEIVER" "GRASP_MARKER=$GRASP_MARKER" > "$LOCAL/REQUEST.env"
+[[ $MODE == new ]] && printf '%s\n' "${envs[@]}" "HOST=$HOST" "RECEIVER_RIM=$RECEIVER" "GRASP_MARKER=$GRASP_MARKER" \
+  "POUR_FROM=${FROM:-beaker1}" "POUR_TO=${TO:-beaker2}" "OBSTACLE=$OTHER" > "$LOCAL/REQUEST.env"
 
 # --- follow it to the end ------------------------------------------------------
 if [[ $MODE != fetch ]]; then
@@ -438,7 +469,7 @@ target = env.get("SDL_TARGET_VESSEL", "flask") or "flask"
 want = {}
 for item in env.get("SDL_LAYOUT_XY", "").split(";"):
     name, _, xy = item.strip().partition(":")
-    if name in ("beaker", "beaker2") and xy:
+    if name in ("beaker", "beaker2", "beaker3") and xy:
         want[name] = [float(v) for v in xy.split(",")[:2]]
 if target not in want and env.get("SDL_SCALE_PAN_XY"):
     want[target] = [float(v) for v in env["SDL_SCALE_PAN_XY"].split(",")]
@@ -465,7 +496,7 @@ for meta_path in sorted(glob.glob(os.path.join(run, "deliver", "*.meta.json"))):
         if name in want:
             x, y = want[name]
         lines.append("  %s:\n    xy: [%.4f, %.4f]" % (name, x, y))
-        if name not in ("beaker", "flask", "beaker2") and lay[name].get("yaw_deg") is not None:
+        if name not in ("beaker", "flask", "beaker2", "beaker3") and lay[name].get("yaw_deg") is not None:
             lines.append("    yaw_deg: %.1f" % lay[name]["yaw_deg"])
     # The pour the plan was made for, where sdl_cell_tasks' sdl_beaker_transfer
     # reads it: beaker2's rim and beaker1's bottom centre as perception gave them
@@ -502,7 +533,15 @@ META="${CSV%.csv}.meta.json"; CELL="${CSV%.csv}_cell.yaml"
 echo
 echo "=== ready: $CSV"
 echo "the physical objects must stand here (base_link, m):"
-awk '/^  [a-z]/ { keep = /^  (beaker|beaker2|riser|flask|scale|tag_beaker|tag_beaker2):/ } keep' "$CELL"
+awk '/^  [a-z]/ { keep = /^  (beaker|beaker2|beaker3|riser|flask|scale|tag_beaker|tag_beaker2|tag_beaker3|rack_[a-z0-9_]+):/ } keep' "$CELL"
+pf="$(sed -n 's/^POUR_FROM=//p' "$LOCAL/REQUEST.env" 2>/dev/null)"
+pt="$(sed -n 's/^POUR_TO=//p' "$LOCAL/REQUEST.env" 2>/dev/null)"
+po="$(sed -n 's/^OBSTACLE=//p' "$LOCAL/REQUEST.env" 2>/dev/null)"
+if [[ -n "$po" ]]; then
+  echo "(planner names: beaker = $pf, beaker2 = $pt, beaker3 = $po)"
+  echo "the pour reads the held vessel from held_beaker: relay $pf there before the replay:"
+  echo "  ros2 run sdl_cell_tasks held_vessel_relay --ros-args -p source:=$pf"
+fi
 # The two-beaker cell's own task when it pours: sdl_beaker_transfer reads the
 # trajectory, the cell and the pour target from the plan's files. Each task's
 # own parameters go in a task_params file beside the plan, which check_replay.py

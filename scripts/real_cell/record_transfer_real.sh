@@ -21,6 +21,11 @@
 #                  _RADIUS_M); a 15 mm adapter flange before 2026-12
 #   after pouring  the beaker goes back on its box
 #
+# A third beaker, beaker3, joins as an OBSTACLE when SDL_LAYOUT_XY names it
+# (round two's beakers A, B, C; plan_remote.sh --from/--to): on the riser bar if
+# perception put it within the bar's footprint, else on the bench, with its tag
+# plate at SDL_TAG_PLATES' beaker3 bearing.
+#
 # SDL_TARGET_VESSEL=beaker2 records the two-beaker variant of the same cell: the
 # flask is replaced by a second beaker standing at the centre of the balance pan
 # (SDL_SCALE_PAN_XY), and the task becomes transfer_real_beakers. Both beakers
@@ -87,6 +92,16 @@ if [[ "${SDL_TARGET_VESSEL:-flask}" == beaker2 ]]; then
   export SDL_RISER_XY="${SDL_RISER_XY:-0.354,-0.295}"
   export SDL_SCALE_TOP_M="${SDL_SCALE_TOP_M:-0.092}"
   export SDL_SCALE_BODY_BEARING_DEG="${SDL_SCALE_BODY_BEARING_DEG:-180}"
+  # Round two (2026-12-04): the tool racks at the bench's +x edge, each one box
+  # round the rack AND the tool hanging in it, 10 mm proud all round. From the
+  # racks' STLs (hardware/ag95_rack, hardware/stir_tool: rack frame on the table
+  # edge, base-aligned) placed at the taught docked axes in tool_rack.yaml:
+  #   rack_ag95  AG-95 axis (0.7055, 0.3141); STL x -40..121 mm from the edge at
+  #              0.658, y +-43, up to the plate 0.231 + the slave and adapter
+  #   rack_stir  rod axis (0.6469, -0.3393); STL x -43..64 from the edge, the
+  #              tool plate +-31 in y, up to the washer face 0.193
+  # Set SDL_RACK_BOXES= (empty) for none.
+  export SDL_RACK_BOXES="${SDL_RACK_BOXES-rack_ag95:0.6985,0.3141,0.1285,0.181,0.106,0.283;rack_stir:0.6675,-0.3393,0.0985,0.127,0.090,0.223}"
 fi
 export SDL_BEAKER_RISER_M="${SDL_BEAKER_RISER_M:-0.05}"
 export SDL_GRASP_BETA_MIN_DEG="${SDL_GRASP_BETA_MIN_DEG:-0}" SDL_GRASP_BETA_MAX_DEG="${SDL_GRASP_BETA_MAX_DEG:-10}"

@@ -103,6 +103,18 @@ def _TAG_PLATE_SRC():
     return _c.TAG_PLATE_DIMS_M, _c.TAG_PLATE_OFFSET_M, _c.TAG_PLATE_OF, _c.tag_plate_bearings()
 
 
+def _EXTRAS_SRC():
+    """Round two's extras: the obstacle beakers this run places, and the tool racks (envs.constants)."""
+    import sys as _sys, os as _os
+    _src = _os.path.abspath(_os.path.join(
+        _os.path.dirname(_os.path.abspath(__file__)),
+        "..", "..", "..", "TAMP", "tamp", "src"))
+    if _src not in _sys.path:
+        _sys.path.insert(0, _src)
+    from envs.constants import obstacle_beakers, rack_boxes
+    return obstacle_beakers(), rack_boxes()
+
+
 def _FOOTPRINT_SRC(name):
     """Vessel dims for the class-body footprint table (see Task._vessel_dims)."""
     import sys as _sys, os as _os
@@ -334,6 +346,15 @@ class Task(ABC, BaseTask):
             self.default_orientations[self.target_vessel] = np.array([1.0, 0.0, 0.0, 0.0])
             print("[Task] target vessel: %s (no flask in this scene)" % self.target_vessel)
 
+        # Round two's third beaker, an obstacle (envs.constants.obstacle_beakers):
+        # present only when SDL_LAYOUT_XY places it, which it then always does --
+        # this placeholder never survives _apply_measured_layout.
+        self.obstacle_beakers, self.rack_boxes = _EXTRAS_SRC()
+        for name in self.obstacle_beakers:
+            self.default_positions[name] = np.array([0.0, 0.0, _FOOTPRINT_SRC(name)[2] / 2.0])
+            self.default_orientations[name] = np.array([1.0, 0.0, 0.0, 0.0])
+            print("[Task] obstacle beaker: %s (where perception put it)" % name)
+
         # Nominal ("home") arm configuration, shared by every tool build in
         # set_robot(). Kept as a field so seeded randomization (SDL_SEED, below)
         # can perturb it deterministically without touching the four tool blocks.
@@ -386,7 +407,7 @@ class Task(ABC, BaseTask):
         self._bench_dz = dz
         if dz == 0.0:
             return
-        for name in ("table", "stirrer", "beaker", "flask", "beaker2", "magnet",
+        for name in ("table", "stirrer", "beaker", "flask", "beaker2", "beaker3", "magnet",
                      "box", "box_goal"):
             if name in self.default_positions:
                 p = self.default_positions[name]
@@ -440,6 +461,22 @@ class Task(ABC, BaseTask):
               "(on the bench it would be %.4f)"
               % (dims, rx, ry, " (fixed)" if fixed is not None else "", p[0], p[1],
                  dz + dims[2] + beaker_h / 2.0, dz + beaker_h / 2.0))
+        # An obstacle beaker stands on the bar when perception put it within the
+        # bar's footprint, else on the bench. Half on is neither, and refused.
+        for name in getattr(self, "obstacle_beakers", ()):
+            q = self.default_positions[name]
+            h = float(_FOOTPRINT_SRC(name)[2])
+            r = float(_FOOTPRINT_SRC(name)[0]) / 2.0
+            ox, oy = abs(q[0] - rx), abs(q[1] - ry)
+            if ox <= dims[0] / 2.0 - r and oy <= dims[1] / 2.0 - r:
+                z, where = dz + dims[2] + h / 2.0, "on the riser"
+            elif ox >= dims[0] / 2.0 + r or oy >= dims[1] / 2.0 + r:
+                z, where = dz + h / 2.0, "on the bench"
+            else:
+                raise ValueError("%s at (%.4f, %.4f) straddles the edge of the riser at (%.4f, %.4f)"
+                                 % (name, q[0], q[1], rx, ry))
+            self.default_positions[name] = np.array([q[0], q[1], z])
+            print("[Task] %s %s at (%.4f, %.4f), z=%.4f" % (name, where, q[0], q[1], z))
 
     def _apply_tag_plates(self):
         """Lay each beaker's tag plate beside it: the two-beaker cell only.
@@ -455,7 +492,7 @@ class Task(ABC, BaseTask):
         if getattr(self, "target_vessel", "flask") != "beaker2":
             return
         dims, offset, plate_of, bearings = _TAG_PLATE_SRC()
-        for vessel in ("beaker", "beaker2"):
+        for vessel in ("beaker", "beaker2") + tuple(getattr(self, "obstacle_beakers", ())):
             p = self.default_positions[vessel]
             if vessel in bearings:
                 bearing = math.radians(bearings[vessel])
@@ -494,7 +531,7 @@ class Task(ABC, BaseTask):
         picks up the truth.
         """
         print("[Task] effective layout:")
-        for name in ("beaker", "flask", "beaker2", "magnet", "box", "stirrer"):
+        for name in ("beaker", "flask", "beaker2", "beaker3", "magnet", "box", "stirrer"):
             if name not in self.default_positions:
                 continue
             p = self.default_positions[name]
@@ -518,6 +555,9 @@ class Task(ABC, BaseTask):
             yaw = math.degrees(2.0 * math.atan2(float(q[3]), float(q[0])))
             print("[Task]   %-8s xy=(%.4f,%.4f) yaw=%.1fdeg dims=%s"
                   % (name, p[0], p[1], yaw, plate["dims"]))
+        for name, (centre, dims) in sorted(getattr(self, "rack_boxes", {}).items()):
+            print("[Task]   %-8s xy=(%.4f,%.4f) yaw=0.0deg dims=%s"
+                  % (name, centre[0], centre[1], list(dims)))
 
     def _apply_scale_rig(self):
         """Stand the pour target on the real cell's electronic balance.
@@ -1077,6 +1117,17 @@ class Task(ABC, BaseTask):
                 dims=self._vessel_dims("beaker2"), wall=self.FLASK_WALL_M,
             )
             self.scene.add(self.beaker2)
+        # The obstacle beakers: the beaker asset, hollow like beaker2, where
+        # perception put them (a real object the arm can knock, not a phantom).
+        for name in getattr(self, "obstacle_beakers", ()):
+            setattr(self, name, create_hollow_box_collider_rigid(
+                usd_path=beaker_usd_path, prim_path="/World/%s" % name, name=name,
+                position=current_positions[name],
+                orientation=current_orientations[name],
+                dims=self._vessel_dims(name), wall=self.FLASK_WALL_M,
+            ))
+            self.scene.add(getattr(self, name))
+            print("[Task] obstacle beaker prim at /World/%s" % name)
 
         # spawn magnet -- BOX collider matching cuTAMP dims [0.045,0.045,0.03]
         # (TAMP/tamp/src/envs/utils.py ENTITIES["magnet"] is a Cuboid, and the
@@ -1251,6 +1302,13 @@ class Task(ABC, BaseTask):
                 dims=plate["dims"], color=(0.15, 0.15, 0.15),
             ))
             print("[Task] tag plate prim at /World/%s" % name)
+        for name, (centre, dims) in sorted(getattr(self, "rack_boxes", {}).items()):
+            self.scene.add(create_box_static(
+                prim_path="/World/%s" % name, name=name,
+                position=np.array(centre), orientation=np.array([1.0, 0.0, 0.0, 0.0]),
+                dims=list(dims), color=(0.45, 0.45, 0.6),
+            ))
+            print("[Task] tool rack prim at /World/%s, %s" % (name, list(dims)))
 
         # spawn gripper visual
         gripper_visual_asset_path = os.path.join(ASSET_PATH, "robot", "dcp_description", "usd", "gripper_visual")

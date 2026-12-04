@@ -32,6 +32,21 @@ class EnvironmentSpec:
         attrs = step_attrs or {}
         rearrange = rearrange_info or {}
 
+        if self.name == "transfer_real_beakers":
+            # Round two's extras, when the run has them: the third beaker and its
+            # plate (an obstacle where perception put it) and the tool racks.
+            # Read from the same environment the simulator spawns them from, so
+            # the two cannot list different objects (set_tamp_env refuses an
+            # entity the simulator does not report).
+            import os
+            named = {item.split(":", 1)[0].strip()
+                     for item in os.environ.get("SDL_LAYOUT_XY", "").split(";") if ":" in item}
+            extra = tuple(n for v in ("beaker3",) if v in named for n in (v, "tag_" + v))
+            extra += tuple(item.split(":", 1)[0].strip()
+                           for item in os.environ.get("SDL_RACK_BOXES", "").split(";") if ":" in item)
+            if extra:
+                return replace(self, entities=self.entities + extra, statics=self.statics + extra)
+            return self
         if self.name == "transfer":
             source = attrs.get("from_vessel", "beaker")
             target = attrs.get("to_vessel", "flask")
