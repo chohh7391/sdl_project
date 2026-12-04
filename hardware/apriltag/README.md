@@ -22,3 +22,30 @@ tag36h11, 태그(검은 정사각형) 70 mm, 간격 87.5 mm. 1쪽은 보드(id 1
 여백 글씨를 6 mm 안쪽으로 옮겨서 만들었다. 프린터 여백이 5 mm 이상이어도 잘리지 않게 하려는 것이다.
 
 보드를 테이블의 같은 자리에 다시 붙일 때는 `scripts/real_cell/board_place.py`를 쓴다(TOOL_CHANGE.md §7).
+
+## 보드 + 비커 A, B, C (2026-12-04)
+
+`make_beaker_tags.py`로 만든다. 1쪽은 위와 같은 보드(id 10–15)이고, 2쪽은 세 비커 태그다(`three_beakers.yaml`).
+
+| 비커 | 이름 | tag36h11 id |
+|---|---|---|
+| A | beaker1 | 0 |
+| B | beaker2 | 1 |
+| C | beaker3 | 2 |
+
+| 파일 | 인쇄 방법 |
+|---|---|
+| `tag36h11_board_beakers_ABC_a4.pdf` | **이 PC의 프린터 전용**, 지금까지 하던 대로 인쇄한다 (91.92 % 미리 보정) |
+| `tag36h11_board_beakers_ABC_a4_actual_size.pdf` | 다른 프린터용. "실제 크기 / 100 %"로 인쇄한다 |
+
+- 300 dpi로 렌더링해서 OpenCV로 아홉 태그를 모두 검출했다.
+  - 변의 길이는 원본 76.0 mm, 실제 크기판 69.9 mm다.
+  - 보드 쪽은 기존 PDF와 모서리 좌표가 0.00 mm 차이로 같다.
+- 비커 태그는 모서리 십자표대로 87.5 mm 판으로 잘라 `hardware/tag_mount`의 88 mm 판에 붙인다.
+- **인쇄 기준 아래 변이 bridge(비커) 쪽**이다(`grasp_offset [0, -0.110, 0]`). 판 아래에 같은 안내가 찍혀 있고, 잘라 내면 없어진다.
+- 인쇄한 뒤 자(100 mm)와 정사각형 하나(70.0 mm)를 잰다.
+
+```bash
+APRILTAG_LIB=/opt/ros/humble/lib/x86_64-linux-gnu/libapriltag.so.3 python3 make_beaker_tags.py prescaled
+APRILTAG_LIB=/opt/ros/humble/lib/x86_64-linux-gnu/libapriltag.so.3 python3 make_beaker_tags.py actual
+```
