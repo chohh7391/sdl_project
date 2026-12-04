@@ -1,9 +1,31 @@
-# Taught by tool_change.py teach; joints in rad (j1..j6), approach in m, base frame.
-# Magbot wiring (manual 4-3): white = ON (lock) on DO0, green = OFF (release) on
-# DO1; check them on the pendant's IO page and correct here if the cell differs.
+# Taught by tool_change.py teach; joints in rad (j1..j6), approach and exit legs
+# in m, base frame.
+# ag95 re-taught 2026-12-03 at the pose the author set by hand while docking (seated, then
+# released): exit lift 4.3 mm = the height that left the fork cleanly, slide 126 mm (author).
+# home: the tool-change home, tool vertical, wrist3 (0.300, -0.128, 0.595): registry home 1
+# raised 10 cm and straightened (it is 11 deg off vertical) (author, 2026-12-03).
+# ag95 at the new rack (2026-12-03 15:3x): docked taught with the AG-95 released onto the rack, so
+# the rack is already sagged there: no press (the author locked without one), and the loaded
+# flange slides in 4 mm over docked (at +0.6 mm it hit the fork entrance, e-stop; +3 mm
+# passed but the author wants 1 mm more).
+# ag95 docked moved 1 mm along +x (author, after the 15:5x dock: release a little further in);
+# the pose taught at the rack was [0.553604, -2.256064, -1.014724, -1.436, 1.532173, 2.138198].
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
 settle_s: 0.5
-# Taught at the rack: ag95 (the AG-95) and stir_rod (the 3D-printed rod tool).
-slots: {}
+slots:
+  ag95:
+    docked: [0.552915, -2.258599, -1.010452, -1.43771, 1.532177, 2.137509]
+    approach:
+    - [0.0, 0.0, 0.08]
+    - [-0.076, 0.0, 0.0]
+    exit:
+    - [0.0, 0.0, 0.0043]
+    - [-0.126, 0.0, 0.0]
+    - [0.0, 0.0, 0.08]
+    entry:
+    - [0.0, 0.0, 0.004]
+    - [-0.126, 0.0, 0.0]
+    - [0.0, 0.0, 0.0803]
+home: [-0.0836, -1.1262, -1.8654, -1.7209, 1.5708, 0.0849]

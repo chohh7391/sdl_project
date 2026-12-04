@@ -1,39 +1,57 @@
 #!/usr/bin/env python3
 """Change tools on the FR5 through the Magbot changer: teach the rack, dock, undock.
 
-    tool_change.py teach SLOT [--approach X,Y,Z] [--exit X,Y,Z ...]
+    tool_change.py teach SLOT [--approach X,Y,Z ...] [--exit X,Y,Z ...] [--entry X,Y,Z ...] [--press M]
                                                     record the docked flange pose of SLOT from /joint_states
     tool_change.py show                             the rack as taught, and each slot's paths
     tool_change.py lock | release                   one Magbot pulse, the arm untouched (bench check)
+    tool_change.py home                             by MoveIt to the rack's home (else the registry task home)
+    tool_change.py line --by X,Y,Z                  one straight line from where the arm is (base frame, m)
+    tool_change.py goto SLOT approach|exit|entry    MoveIt to the far end of that path of SLOT
+    tool_change.py leg SLOT approach|exit|entry K in|out
+                                                    leg K (1 = the one at docked) of that path, as taught:
+                                                    absolute, so a MoveIt arrival error does not carry on
+                                                    (with lock / release / line / home: a cycle one step at a time)
     tool_change.py dock SLOT                        put the tool on the flange into SLOT and let go of it
     tool_change.py undock SLOT                      take the tool in SLOT onto the flange
     tool_change.py change FROM TO                   dock FROM, then undock TO
-    options: --rack FILE  --via moveit|direct  --approach-speed M/S  --dry-run  --offline
+    options: --rack FILE  --via moveit|direct  --approach-speed M/S  --home  --dry-run  --offline
 
 A slot is taught at ONE pose, docked: the flange mated with the tool standing
 in the rack. Jog the arm there on the pendant with the bringup stopped, start
 the bringup (it latches the measured pose and commands nothing), then `teach`.
-The approach is a straight line from there by --approach (base frame, default
-8 cm straight up) with the flange's attitude held; its far end is where the
-arm goes first, by MoveIt (or a direct joint move with --via direct), before
-it descends.
 
-dock:   above -> straight down -> release pulse -> settle -> straight up, flange empty
-undock: above -> straight down -> lock pulse    -> settle -> straight up, tool on the flange
+The EMPTY flange's way in and out is the approach: --approach legs in order
+from the docked pose outward (base frame, each a straight line with the
+flange's attitude held; default one leg, 8 cm straight up). Its far end is
+where the arm goes first, by MoveIt (or a direct joint move with --via direct),
+before it comes in along the legs reversed.
 
 A rack that holds its tool from below (a fork under the AG-95's flange) will not
-let a LOADED flange leave straight up. Such a slot also takes an exit, taught as
---exit legs in order from the docked pose (base frame, each a straight line),
-e.g. --exit 0,0,0.0035 --exit 0,0.095,0 --exit 0,0,0.22 for: lift off the fork,
-slide out along the table edge, rise until the jaws clear the table. The
-loaded flange then uses the exit and the empty one the approach:
+let a LOADED flange leave straight up. Such a slot also takes an exit, the
+LOADED flange's way, taught as --exit legs the same way, e.g. --exit 0,0,0.0027
+--exit -0.076,0,0 --exit 0,0,0.08 for: lift off the fork, slide out toward the
+robot, rise. Without an exit the loaded flange uses the approach too.
 
-undock: above -> straight down -> lock pulse -> settle -> exit legs in order, tool on the flange
-dock:   exit end -> exit legs reversed -> release pulse -> settle -> straight up, flange empty
+The loaded flange may come IN another way than it leaves: --entry legs, again
+from docked outward, e.g. --entry 0,0,0.001 --entry -0.126,0,0 --entry 0,0,0.0833
+to slide in 1 mm over the seat rather than at the exit's 4.3 mm. Without an
+entry, dock comes in along the exit reversed. --press M has undock lock the tool
+M lower than docked (the master pressed onto the slave) and come back up to
+docked before it leaves.
+
+undock: approach end -> approach reversed -> [press] lock pulse [unpress] -> settle -> exit legs
+dock:   entry end    -> entry reversed    -> release pulse -> settle -> approach legs, flange empty
+
+undock started from the docked pose itself (the arm jogged there, or `teach`
+just run) skips the way in and pulses where it stands. --home ends either
+command at the rack file's home (else the registry's task home), by MoveIt;
+neither MoveIt nor the planning scene knows the rack, so the legs must leave
+the flange clear of it first.
 
 Each line runs on the trajectory controller at a cosine speed profile peaking
 at --approach-speed (default 20 mm/s: 8 cm in 6.3 s), and stops at its end, so
-an exit turns its corners at rest. The Magbot pulses go out through the
+a path turns its corners at rest. The Magbot pulses go out through the
 core's /tool_io_controller/tool_io (a bringup with tool_io on); the arm stands
 still for them. Nothing confirms the coupling: watch it, and the log records
 what was commanded. --offline plans on the description expanded from xacro
@@ -45,6 +63,7 @@ import argparse
 import csv
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -84,26 +103,43 @@ def load_rack(path):
 
 
 def save_rack(path, rack):
+    """Write the rack, keeping the file's leading comment lines (the notes on why a value is what it is)."""
+    head = ('# Taught by tool_change.py teach; joints in rad (j1..j6), approach, exit and entry legs\n'
+            '# in m, base frame.\n')
+    if os.path.exists(path):
+        with open(path) as f:
+            old = []
+            for line in f:
+                if not line.startswith('#'):
+                    break
+                old.append(line)
+        if old:
+            head = ''.join(old)
     with open(path, 'w') as f:
-        f.write('# Taught by tool_change.py teach; joints in rad (j1..j6), approach and exit legs\n'
-                '# in m, base frame.\n')
+        f.write(head)
         yaml.safe_dump(rack, f, sort_keys=False, default_flow_style=None)
 
 
-def approach_path(model, data, fid, slot):
-    """(descent path above -> docked, length [m]) for one taught slot."""
-    up = flange_path.straight_line(model, data, fid, slot['docked'], slot['approach'])
-    return list(reversed(up)), math.dist([0, 0, 0], slot['approach'])
+#: At the docked pose already, within this on every joint [rad]: undock pulses where it stands.
+AT_DOCKED = 0.002
 
 
-def exit_legs(model, data, fid, slot):
-    """[(path, length [m])] of the slot's exit legs from docked, in order; [] without an exit."""
+def leg_list(slot, key):
+    """A slot's legs under `key` as [[x, y, z], ...]; an approach taught as one vector is one leg."""
+    v = slot.get(key) or []
+    if v and not isinstance(v[0], (list, tuple)):
+        v = [v]
+    return [list(map(float, d)) for d in v]
+
+
+def legs_of(model, data, fid, slot, key):
+    """[(path, length [m])] of the slot's `key` legs from docked outward, in order; [] if none."""
     legs, q = [], slot['docked']
-    for k, delta in enumerate(slot.get('exit') or []):
+    for k, delta in enumerate(leg_list(slot, key)):
         try:
             path = flange_path.straight_line(model, data, fid, q, delta)
         except RuntimeError as e:
-            raise RuntimeError('exit leg %d %s: %s' % (k + 1, delta, e))
+            raise RuntimeError('%s leg %d %s: %s' % (key, k + 1, delta, e))
         legs.append((path, math.dist([0, 0, 0], delta)))
         q = path[-1]
     return legs
@@ -122,22 +158,35 @@ def show(model, data, fid, rack, names):
 
 
 def describe(model, data, fid, name, slot):
-    """(approach path, its length, exit legs) of a slot, printed; RuntimeError when one is unreachable."""
+    """(approach, exit, entry, press path) of a slot, printed; RuntimeError when a leg is unreachable.
+    The exit is the approach when the slot has none, and the entry the exit."""
     _, docked = flange_path.fk(model, data, fid, slot['docked'])
-    path, length = approach_path(model, data, fid, slot)
-    span = [max(q[i] for q in path) - min(q[i] for q in path) for i in range(6)]
-    print('%s: docked wrist3 at (%.3f, %.3f, %.3f) m, approach %s m, %d points over %.0f mm;'
-          ' joint travel %s rad; above %s'
-          % (name, *docked.translation, slot['approach'], len(path), 1000 * length,
-             ['%.3f' % s for s in span], ['%.4f' % q for q in path[0]]))
-    legs = exit_legs(model, data, fid, slot)
-    if legs:
+    print('%s: docked wrist3 at (%.3f, %.3f, %.3f) m, joints %s'
+          % (name, *docked.translation, ['%.4f' % q for q in slot['docked']]))
+    got = {}
+    for key, who in (('approach', 'empty, in and out'), ('exit', 'loaded, out'), ('entry', 'loaded, in')):
+        legs = legs_of(model, data, fid, slot, key)
+        if not legs:
+            continue
         _, end = flange_path.fk(model, data, fid, legs[-1][0][-1])
-        print('%s: exit %s m in %d legs, %.0f mm; loaded flange leaves at wrist3 (%.3f, %.3f, %.3f) m,'
-              ' joints %s'
-              % (name, slot['exit'], len(legs), 1000 * sum(n for _, n in legs), *end.translation,
-                 ['%.4f' % q for q in legs[-1][0][-1]]))
-    return path, length, legs
+        pts = [q for path, _ in legs for q in path]
+        span = [max(q[i] for q in pts) - min(q[i] for q in pts) for i in range(6)]
+        print('%s: %s (%s) %s m in %d legs, %.0f mm, joint travel %s rad; far end wrist3'
+              ' (%.3f, %.3f, %.3f) m, joints %s'
+              % (name, key, who, leg_list(slot, key), len(legs), 1000 * sum(n for _, n in legs),
+                 ['%.3f' % s for s in span], *end.translation, ['%.4f' % q for q in legs[-1][0][-1]]))
+        got[key] = legs
+    if 'approach' not in got:
+        raise RuntimeError('no approach')
+    approach = got['approach']
+    exit_ = got.get('exit', approach)
+    entry = got.get('entry', exit_)
+    press = float(slot.get('press') or 0.0)
+    down = None
+    if press > 0:
+        down = flange_path.straight_line(model, data, fid, slot['docked'], [0.0, 0.0, -press])
+        print('%s: undock locks %.1f mm below docked, and comes back up before it leaves' % (name, 1000 * press))
+    return approach, exit_, entry, down
 
 
 # --------------------------------------------------------------------------- log
@@ -256,7 +305,10 @@ class Cell:
             goal = JointSpace.Goal()
             goal.target_joints.name = JOINTS
             goal.target_joints.position = [float(q) for q in joints]
-            goal.duration_sec = 0.0
+            # The bridge's duration_sec is the motion's MINIMUM length and must
+            # be positive (0 is rejected): no faster than `speed` on the joint
+            # that moves furthest, as the direct move below.
+            goal.duration_sec = max(2.0, max(abs(a - b) for a, b in zip(q0, joints)) / speed)
             h = self.wait(self.moveit.send_goal_async(goal), 10.0)
             if h is None or not h.accepted:
                 raise RuntimeError('MoveIt refused the joint goal')
@@ -266,9 +318,15 @@ class Cell:
         else:
             span = max(abs(a - b) for a, b in zip(q0, joints))
             self.follow([q0, list(joints)], [0.0, span / speed + 1.0])
-        left = max(abs(a - b) for a, b in zip(self.current(), joints))
-        if left > 0.01:
-            raise RuntimeError('arrived %.3f rad from the target' % left)
+        # The arm may still be settling when the trajectory's time is up: give it 2 s.
+        end = time.time() + 2.0
+        while True:
+            left = max(abs(a - b) for a, b in zip(self.current(), joints))
+            if left <= 0.01:
+                break
+            if time.time() > end:
+                raise RuntimeError('arrived %.3f rad from the target' % left)
+            time.sleep(0.05)
 
     def follow(self, points, times):
         from rclpy.duration import Duration
@@ -309,17 +367,26 @@ class Cell:
             output, seconds, r.code, r.digital_outputs, r.message)
 
     def close(self):
+        # Stop the spin thread before the node goes: destroying it under a running
+        # executor aborted the process at exit ("terminate called", 2026-12-03).
         import rclpy
-        self.node.destroy_node()
         rclpy.shutdown()
+        self.thread.join(timeout=2.0)
+        self.node.destroy_node()
 
 
 # --------------------------------------------------------------------------- commands
 def couple(cell, model, data, fid, rack, name, lock, speed, log, command):
-    """Undock (lock) or dock (release) at one slot; with an exit, the loaded flange takes it."""
+    """Undock (lock) or dock (release) at one slot.
+
+    The flange comes in the way it is loaded (empty for undock: the approach;
+    loaded for dock: the entry, else the exit), pulses, and leaves the way it is
+    then loaded (the exit; the approach)."""
     slot = rack['slots'][name]
-    path, length, legs = describe(model, data, fid, name, slot)
-    times = flange_path.cosine_times(length, len(path), speed)
+    approach, exit_, entry, press = describe(model, data, fid, name, slot)
+    way_in, way_out = (approach, exit_) if lock else (entry, approach)
+    key_in = 'approach' if lock else ('entry' if slot.get('entry') else 'exit')
+    key_out = 'exit' if lock else 'approach'
 
     def line(points, mm, step):
         t = flange_path.cosine_times(mm / 1000.0, len(points), speed)
@@ -327,50 +394,97 @@ def couple(cell, model, data, fid, rack, name, lock, speed, log, command):
         log.row(command, name, step, True, '%.0f mm in %.1f s' % (mm, t[-1]))
 
     cell.trajectory_controller()
-    if not lock and legs:
-        # Docking a tool the rack holds from below: come in the way it leaves.
-        cell.go_to(legs[-1][0][-1])
-        log.row(command, name, 'exit end', True, 'joints %s' % ['%.4f' % q for q in legs[-1][0][-1]])
-        for k, (leg, n) in reversed(list(enumerate(legs))):
-            line(list(reversed(leg)), 1000 * n, 'in leg %d' % (k + 1))
+    off = max(abs(a - b) for a, b in zip(cell.current(), slot['docked']))
+    if lock and off <= AT_DOCKED:
+        log.row(command, name, 'in', True, 'already docked (%.4f rad off): no way in' % off)
     else:
-        cell.go_to(path[0])
-        log.row(command, name, 'above', True, 'joints %s' % ['%.4f' % q for q in path[0]])
-        cell.follow(path, times)
-        log.row(command, name, 'down', True, '%.0f mm in %.1f s' % (1000 * length, times[-1]))
+        far = way_in[-1][0][-1]
+        cell.go_to(far)
+        log.row(command, name, '%s end' % key_in, True, 'joints %s' % ['%.4f' % q for q in far])
+        for k, (leg, n) in reversed(list(enumerate(way_in))):
+            line(list(reversed(leg)), 1000 * n, 'in leg %d' % (k + 1))
+    pressed = lock and press is not None
+    if pressed:
+        line(press, 1000 * float(slot['press']), 'press')
     output = rack['lock_do'] if lock else rack['release_do']
     ok, detail = cell.pulse(output, rack['pulse_s'])
     log.row(command, name, 'lock' if lock else 'release', ok, detail)
     if not ok:
         raise RuntimeError('the pulse failed; the arm stays docked: ' + detail)
     time.sleep(rack['settle_s'])
-    if lock and legs:
-        for k, (leg, n) in enumerate(legs):
-            line(leg, 1000 * n, 'out leg %d' % (k + 1))
-        log.row(command, name, 'out', True, 'the flange carries the tool')
+    if pressed:
+        line(list(reversed(press)), 1000 * float(slot['press']), 'unpress')
+    for k, (leg, n) in enumerate(way_out):
+        line(leg, 1000 * n, 'out leg %d (%s)' % (k + 1, key_out))
+    log.row(command, name, 'out', True, 'the flange %s' % ('carries the tool' if lock else 'is empty'))
+
+
+def go_home(cell, rack, log, command):
+    """The rack file's own `home` (joints) if it has one, else the registry's task home."""
+    if rack.get('home'):
+        home, where = [float(q) for q in rack['home']], 'rack home'
     else:
-        cell.follow(list(reversed(path)), times)
-        log.row(command, name, 'up', True, 'the flange %s' % ('carries the tool' if lock else 'is empty'))
+        from cho_robot_config import load_robot_config, task_home_pose
+        home, where = [float(q) for q in task_home_pose(load_robot_config('fr5'))], 'registry task home'
+    cell.trajectory_controller()
+    cell.go_to(home)
+    log.row(command, '', 'home', True, '%s, joints %s' % (where, ['%.4f' % q for q in home]))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('command', choices=['teach', 'show', 'lock', 'release', 'dock', 'undock', 'change'])
+    ap.add_argument('command', choices=['teach', 'show', 'lock', 'release', 'home', 'line', 'goto', 'leg',
+                                        'dock', 'undock', 'change'])
     ap.add_argument('slots', nargs='*')
+    ap.add_argument('--by', metavar='X,Y,Z', help='line: the straight line from where the arm is, base frame [m]')
     ap.add_argument('--rack', default=DEFAULT_RACK)
-    ap.add_argument('--approach', default='0,0,0.08', help='teach: docked -> above, base frame [m]')
+    ap.add_argument('--approach', action='append', default=None, metavar='X,Y,Z',
+                    help='teach: one leg of the empty flange\'s way out of the slot, in order from docked,'
+                         ' base frame [m]; repeat for each leg (default one leg, 0,0,0.08)')
     ap.add_argument('--exit', action='append', default=[], metavar='X,Y,Z',
                     help='teach: one leg of the loaded flange\'s way out of the slot, in order from docked,'
                          ' base frame [m]; repeat for each leg')
+    ap.add_argument('--entry', action='append', default=[], metavar='X,Y,Z',
+                    help='teach: the loaded flange\'s way IN, as legs from docked outward like --exit'
+                         ' (default: the exit)')
+    ap.add_argument('--press', type=float, default=0.0, metavar='M',
+                    help='teach: undock locks this far below docked [m], then comes back up')
     ap.add_argument('--via', choices=['moveit', 'direct'], default='moveit')
     ap.add_argument('--approach-speed', type=float, default=0.020, help='peak speed on the line [m/s]')
+    ap.add_argument('--home', action='store_true', help='dock/undock/change: end at the registry\'s task home')
     ap.add_argument('--dry-run', action='store_true', help='plan and print, move nothing')
     ap.add_argument('--offline', action='store_true', help='plan on the xacro description, no robot')
-    a = ap.parse_args()
+    # argparse takes "-0.076,0,0" for an option (it only knows plain negative numbers), so
+    # `--exit -0.076,0,0` as the docs and the rack generators print it would be refused:
+    # glue a vector to the option before it.
+    argv, k = [], 1
+    while k < len(sys.argv):
+        if (sys.argv[k] in ('--approach', '--exit', '--entry', '--by') and k + 1 < len(sys.argv)
+                and re.fullmatch(r'-?[\d.]+(,-?[\d.]+){2}', sys.argv[k + 1])):
+            argv.append('%s=%s' % (sys.argv[k], sys.argv[k + 1]))
+            k += 2
+        else:
+            argv.append(sys.argv[k])
+            k += 1
+    a = ap.parse_args(argv)
 
-    need = {'teach': 1, 'show': 0, 'lock': 0, 'release': 0, 'dock': 1, 'undock': 1, 'change': 2}[a.command]
+    need = {'teach': 1, 'show': 0, 'lock': 0, 'release': 0, 'home': 0, 'line': 0, 'goto': 2, 'leg': 4,
+            'dock': 1, 'undock': 1, 'change': 2}[a.command]
     if len(a.slots) != need:
-        ap.error('%s takes %d slot name(s)' % (a.command, need))
+        ap.error('%s takes %d argument(s)' % (a.command, need))
+    if a.command == 'goto':
+        if a.slots[1] not in ('approach', 'exit', 'entry'):
+            ap.error('goto SLOT approach|exit|entry')
+        a.slots, a.path = a.slots[:1], a.slots[1]
+    if a.command == 'leg':
+        if a.slots[1] not in ('approach', 'exit', 'entry') or not a.slots[2].isdigit() \
+                or a.slots[3] not in ('in', 'out'):
+            ap.error('leg SLOT approach|exit|entry K in|out')
+        a.slots, a.path, a.k, a.way = a.slots[:1], a.slots[1], int(a.slots[2]), a.slots[3]
+    if a.command == 'line':
+        by = [float(v) for v in (a.by or '').split(',') if v.strip()]
+        if len(by) != 3 or not 0.0005 <= math.dist([0, 0, 0], by) <= 0.25:
+            ap.error('line --by X,Y,Z, 0.5 mm to 0.25 m')
     if not 0.001 <= a.approach_speed <= 0.05:
         ap.error('--approach-speed is 0.001-0.05 m/s')
     rack = load_rack(a.rack)
@@ -386,16 +500,24 @@ def main():
     log = Log(LOG)
     try:
         if a.command == 'teach':
-            approach = [float(v) for v in a.approach.split(',')]
-            if len(approach) != 3 or math.dist([0, 0, 0], approach) < 0.02:
-                sys.exit('--approach is X,Y,Z in m, at least 2 cm long')
+            approach = [[float(v) for v in leg.split(',')] for leg in (a.approach or ['0,0,0.08'])]
+            if any(len(leg) != 3 for leg in approach) or math.dist([0, 0, 0], approach[0]) < 0.02:
+                sys.exit('each --approach is X,Y,Z in m, the first at least 2 cm long')
             legs = [[float(v) for v in leg.split(',')] for leg in a.exit]
-            if any(len(leg) != 3 or math.dist([0, 0, 0], leg) < 0.001 for leg in legs):
-                sys.exit('each --exit is X,Y,Z in m, at least 1 mm long')
+            entry = [[float(v) for v in leg.split(',')] for leg in a.entry]
+            if any(len(leg) != 3 or math.dist([0, 0, 0], leg) < 0.001 for leg in legs + entry):
+                sys.exit('each --exit / --entry is X,Y,Z in m, at least 1 mm long')
+            if not 0.0 <= a.press <= 0.005:
+                sys.exit('--press is 0-0.005 m')
             model, data, fid = flange_path.model_from_urdf(cell.description())
-            rack['slots'][a.slots[0]] = {'docked': [round(q, 6) for q in cell.current()], 'approach': approach}
+            rack['slots'][a.slots[0]] = {'docked': [round(q, 6) for q in cell.current()],
+                                         'approach': approach if len(approach) > 1 else approach[0]}
             if legs:
                 rack['slots'][a.slots[0]]['exit'] = legs
+            if entry:
+                rack['slots'][a.slots[0]]['entry'] = entry
+            if a.press:
+                rack['slots'][a.slots[0]]['press'] = a.press
             describe(model, data, fid, a.slots[0], rack['slots'][a.slots[0]])   # refuses an unreachable line
             if not a.dry_run:
                 save_rack(a.rack, rack)
@@ -407,7 +529,59 @@ def main():
             ok, detail = cell.pulse(rack['lock_do' if a.command == 'lock' else 'release_do'], rack['pulse_s'])
             log.row(a.command, '', a.command, ok, detail)
             return 0 if ok else 1
+        if a.command == 'home':
+            if not a.dry_run:
+                go_home(cell, rack, log, 'home')
+            return 0
         model, data, fid = flange_path.model_from_urdf(cell.description())
+        if a.command == 'line':
+            q0 = cell.current()
+            path = flange_path.straight_line(model, data, fid, q0, by)
+            _, w0 = flange_path.fk(model, data, fid, q0)
+            _, w1 = flange_path.fk(model, data, fid, path[-1])
+            print('line %s m: wrist3 (%.4f, %.4f, %.4f) -> (%.4f, %.4f, %.4f), %d points, joint travel %s rad'
+                  % (by, *w0.translation, *w1.translation, len(path),
+                     ['%.3f' % (max(q[i] for q in path) - min(q[i] for q in path)) for i in range(6)]))
+            if a.dry_run:
+                return 0
+            cell.trajectory_controller()
+            mm = 1000 * math.dist([0, 0, 0], by)
+            t = flange_path.cosine_times(mm / 1000.0, len(path), a.approach_speed)
+            cell.follow(path, t)
+            log.row('line', '', 'line %s' % by, True, '%.1f mm in %.1f s' % (mm, t[-1]))
+            return 0
+        if a.command == 'leg':
+            approach, exit_, entry, _ = describe(model, data, fid, a.slots[0], rack['slots'][a.slots[0]])
+            legs = {'approach': approach, 'exit': exit_, 'entry': entry}[a.path]
+            if not 1 <= a.k <= len(legs):
+                sys.exit('%s has %d legs' % (a.path, len(legs)))
+            path, n = legs[a.k - 1]
+            points = list(path) if a.way == 'out' else list(reversed(path))
+            _, w0 = flange_path.fk(model, data, fid, cell.current())
+            _, w1 = flange_path.fk(model, data, fid, points[0])
+            _, w2 = flange_path.fk(model, data, fid, points[-1])
+            print('leg %s %d %s: the arm at (%.4f, %.4f, %.4f), the leg %.1f mm from (%.4f, %.4f, %.4f) to'
+                  ' (%.4f, %.4f, %.4f); off its start by %.1f mm'
+                  % (a.path, a.k, a.way, *w0.translation, 1000 * n, *w1.translation, *w2.translation,
+                     1000 * math.dist(w0.translation, w1.translation)))
+            if math.dist(w0.translation, w1.translation) > 0.003:
+                sys.exit('the arm is more than 3 mm from the start of that leg: refused')
+            if a.dry_run:
+                return 0
+            cell.trajectory_controller()
+            t = flange_path.cosine_times(n, len(points), a.approach_speed)
+            cell.follow(points, t)
+            log.row('leg', a.slots[0], '%s %d %s' % (a.path, a.k, a.way), True, '%.1f mm in %.1f s' % (1000 * n, t[-1]))
+            return 0
+        if a.command == 'goto':
+            approach, exit_, entry, _ = describe(model, data, fid, a.slots[0], rack['slots'][a.slots[0]])
+            far = {'approach': approach, 'exit': exit_, 'entry': entry}[a.path][-1][0][-1]
+            if a.dry_run:
+                return 0
+            cell.trajectory_controller()
+            cell.go_to(far)
+            log.row('goto', a.slots[0], '%s end' % a.path, True, 'joints %s' % ['%.4f' % q for q in far])
+            return 0
         if a.command == 'show' or a.dry_run:
             return 0 if show(model, data, fid, rack, a.slots or sorted(rack['slots'])) else 1
         if a.command == 'dock':
@@ -417,6 +591,8 @@ def main():
         else:
             couple(cell, model, data, fid, rack, a.slots[0], False, a.approach_speed, log, 'change')
             couple(cell, model, data, fid, rack, a.slots[1], True, a.approach_speed, log, 'change')
+        if a.home:
+            go_home(cell, rack, log, a.command)
         return 0
     except RuntimeError as e:
         log.row(a.command, ' '.join(a.slots), 'error', False, str(e))

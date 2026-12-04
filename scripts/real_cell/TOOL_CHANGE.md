@@ -84,6 +84,7 @@ ros2 action send_goal /gripper_controller/gripper cho_interfaces/action/Gripper 
 2. bringup을 다시 켠다(측정 자세를 그대로 붙잡고 아무것도 명령하지 않는다).
 3. ```bash
    # AG-95: 포크가 플랜지 아래를 받치므로, 툴을 단 플랜지는 위로 못 빠진다 -> exit 구간을 순서대로.
+   # ** 실제 거치대에서 맞춘 값(2026-12-03)은 §8. 아래는 설계값이다. **
    # 값은 거치대 README(hardware/ag95_rack/)와 그 생성기가 출력하는 명령을 따른다. 2026-12-02 실측 반영본:
    PYTHONNOUSERSITE=1 python3 tool_change.py teach ag95 --approach 0,0,0.08 \
      --exit 0,0,0.0027 --exit -0.076,0,0 --exit 0,0,0.08
@@ -136,3 +137,162 @@ PYTHONNOUSERSITE=1 python3 tool_change.py change stir_rod ag95 # 막대를 두�
 `change stir_rod ag95` / `change ag95 stir_rod`를 번갈아 N회(예: 10회) 돌리고, 매회 결합을
 눈으로 확인해 기록한다. `log.csv`에는 단계별 성공/실패와 펄스 결과가 남는다. 실패가 나면 그 자리에서
 멈추고 원인(위치 오차, 펄스, 결합)을 적는다.
+
+## 7. 손목 D435 마운트와 태그 보드 (카메라 캘리브레이션 준비)
+
+### 이전 기록 (2026-09-22 ~ 10-03)
+
+- **보드**: 흔히 "ArUco 시트"라고 부른 A4 한 장이다. 정체는 AprilTag tag36h11로, id 10–15 여섯 장이
+  2열 × 3행으로 놓여 있다. 태그 70 mm, 간격 87.5 mm이고, 블록 네 모서리에 십자표가 있다.
+  - 원본은 `~/ros2_ws/src/cho_robot_project/cho_sensor/cho_camera_calibration/targets/tag36h11_board_70mm_a4.pdf`이고,
+    사본이 `hardware/apriltag/`에 있다.
+  - 형상은 같은 패키지의 `config/tag_board_70mm.yaml`에 있다.
+  - 이 PC의 프린터는 A4를 91.92 %로 줄여 찍는다. PDF는 그만큼 미리 키워 두었으므로 같은 방식으로 인쇄한다.
+  - 다른 프린터에서는 `hardware/apriltag/tag36h11_board_70mm_a4_actual_size.pdf`를 **100 %(맞춤 끄기)**로 인쇄한다.
+    두 PDF 모두 렌더링해서 태그 6개를 검출해 확인했다(2026-12-03). 원본은 종이 위 76.15 mm, 실제 크기판은 70.0 mm, 간격 87.5 mm다.
+  - 인쇄 후 확인: 자가 100.0 mm인지, 십자표 사이가 175.0 × 262.5 mm인지 잰다.
+- **절차**: cho_camera_calibration README의 "Hand-eye"를 따른다.
+  1. `record_board_views.py`로 손목 D435를 8개 자세(`cho_bringup_fr5/config/real/handeye_poses.yaml`)에 둔다.
+  2. 각 자세에서 보드 모서리 픽셀을 기록한다.
+  3. `solve_hand_eye.py`가 손목 hand-eye, 보드 자세, side_1/side_2를 한 번에 푼다.
+  4. 결과는 `camera_extrinsics.yaml`(코어와 셀 overlay)에 들어간다.
+- **보드가 있던 자리**: 열 번 남짓 풀 때마다 같은 자리로 나왔다.
+  - base (0.349, −0.005), z −0.011, yaw −0.1 ~ −0.5°
+  - 마지막: 10-03 14:31, (0.34900, −0.00458, −0.01125), −0.46°
+  - `handeye_poses.yaml`은 이 자리를 둘러싸도록 만든 자세다.
+
+### 보드를 같은 자리에 붙이기: `board_place.py`
+
+로봇이 닫힌 조 끝을 각 목표점 위 5 mm(`--hover`)에 세운다. 그 밑에 종이를 맞춰 붙인다.
+
+- 기본 목표는 **인쇄된 십자표**다. 태그 기준으로 정확하다.
+- `--paper`를 주면 A4 종이 모서리를 겨눈다.
+  - 이 경우 인쇄가 종이 가운데에 있다고 가정한다.
+  - 쓰기 전에 십자표가 짧은 변에서 17.5 mm, 긴 변에서 17.25 mm 떨어져 있는지 잰다.
+- 보드 방향:
+  - 왼쪽 열(10/12/14)이 로봇 쪽(−x)으로 온다.
+  - 윗줄(10/11)이 +y로 온다.
+  - 각 모서리는 옆에 있는 태그 번호로 부른다.
+
+```bash
+PYTHONNOUSERSITE=1 python3 board_place.py show            # 목표점과 IK. 팔은 움직이지 않는다
+PYTHONNOUSERSITE=1 python3 board_place.py go 10 --dry-run
+PYTHONNOUSERSITE=1 python3 board_place.py go 10            # 10 옆 십자표 위 5 mm
+PYTHONNOUSERSITE=1 python3 board_place.py go 15            # 대각선 모서리. 두 점이면 자리와 방향이 정해진다
+PYTHONNOUSERSITE=1 python3 board_place.py go 11            # 나머지 두 점은 확인용
+PYTHONNOUSERSITE=1 python3 board_place.py up               # 안전 높이(상판 위 0.10 m)로 수직 상승
+```
+
+**동작 순서**
+1. 지금 위치가 안전 높이보다 낮으면 먼저 수직으로 올라간다.
+2. 목표 위로 이동한다. 기본은 MoveIt이고, `--via direct`면 관절 직선이다.
+3. 95 mm를 직선으로 내려간다. 최고 속도 20 mm/s이고, 내려간 자리에서 멈춘다.
+
+**쓰기 전에**
+- 조는 미리 닫는다. 스크립트는 조를 움직이지 않는다.
+- bringup은 §2처럼 띄운다(테이블 크기 floor).
+- 조 끝 위치는 실행 중인 description에서 계산한다.
+  - 손목 카메라 마운트를 달았으면 설정에도 켜야 한다. 그러지 않으면 조 끝이 4 mm 더 낮게 내려온다(아래).
+  - `show`가 출력하는 "tip ... past the flange face"는 마운트가 없으면 371.6 mm, 있으면 375.6 mm다.
+- 오프라인 확인(로봇 없이): `--offline`. 2026-12-02 기준 네 모서리와 중심 모두 IK가 풀린다.
+
+### 손목 D435 마운트 (`hardware/fr5_d435_mount`, `mount_ir.stl`)
+
+**장착 위치와 영향**
+- 링(4 mm)이 플랜지와 Magbot 사이에 들어간다.
+- 그래서 그 아래 전부, 곧 Magbot, AG-95, 조 끝이 4 mm 멀어진다.
+- 펜던트 TCP도 같이 바꾼다.
+- 다는 순간 `fr5_stage1.config.yaml`의 `tool_changer.camera_mount_deg`를 켠다(주석 해제).
+  - 값은 카메라 팔의 방향이다. 플랜지 축 기준이며, tool_tcp +x에서 +y 쪽으로 잰 각도다.
+  - 09-22에는 +y, 곧 90°였다.
+  - `length`는 Magbot 자체 길이 0.1708 그대로 둔다. description이 링 4 mm를 더한다.
+
+**켜면 바뀌는 것**
+- 코어 description과 MoveIt:
+  - 팔, 기둥, 카메라+받침이 각각 상자 하나씩 충돌체가 된다(2 mm 여유).
+  - 그리퍼는 4 mm 바깥으로 간다.
+  - 바닥 감시 envelope도 커진다.
+- 플래너(cuTAMP): `SDL_WRIST_CAMERA_MOUNT_DEG=90`을 `plan_remote.sh` 앞에 붙인다.
+  - 링 4 mm와 마운트 구가 들어간다. 반경(`SDL_GRIPPER_FLANGE_RADIUS_M`)이 있어야 한다.
+  - Isaac, 점수 계산, monitor도 같은 값을 읽는다.
+- pour controller: 따로 켜는 스위치가 없어 손으로 고친다.
+  - `grasp_depth` 0.4416 → 0.4456
+  - `hand_boxes`의 z 네 값 +0.004
+- 달고 나서 조 끝 확인:
+  1. 닫힌 조 끝을 상판(z −0.013)에 대고 bringup을 켠다.
+  2. `python3 jaw_touchoff.py`를 실행한다.
+  3. 플랜지 → 조 끝이 375.6 mm 근처면 맞다.
+
+**2026-12-02 오프라인 점검**
+- **거치대**: docked 자세에서 exit 세 구간과 빈 플랜지 approach 내내, 마운트(+카메라 몸체)가 AG-95 거치대 STL과 떨어진 거리.
+  - 카메라 방향 0 / 90 / 180 / 270° 모두 29–31 mm다.
+  - 카메라가 빔 윗면보다 27 mm 높이 지나간다. 방향은 무엇이든 된다.
+- **Magbot과의 간격**: 카메라 몸체 렌즈 쪽 모서리는 축에서 36.3 mm, 플랜지 면에서 106–134 mm 아래에 있다.
+  - Magbot master(Ø68)와는 공칭 2 mm 차이다.
+  - 신호 블록 쪽 방위에는 카메라를 둘 수 없다.
+  - 처음 끼울 때 손으로 돌려 보며 방향을 고른다. 그 방향이 `camera_mount_deg`다.
+- **⚠ 가림**: 이제 AG-95 몸통이 카메라 렌즈보다 55 mm 아래에서 시작한다. 그래서 화면 가운데(광축 포함)를 AG-95가 가린다.
+  - 예전에는 그리퍼가 플랜지 바로 밑에서 시작해 카메라 옆에 있었다. 이 마운트도 그걸 전제로 설계됐다.
+  - `handeye_poses.yaml` 8개 자세에서 보드 태그 모서리 24개는 모두 화면 안에 들어온다.
+  - 그러나 가리지 않은 것은 6–12개뿐이다. AG-95 몸통 상자 기준이고, Magbot 반경 34/45 mm 어느 쪽이든 같다.
+  - **기존 자세로는 hand-eye가 되지 않는다.** 둘 중 하나가 필요하다.
+    - 보드를 화면 아래쪽(카메라 쪽)에 두는 새 자세 세트
+    - 손목 카메라 없이 side_1/side_2를 보드에 직접 푸는 방법
+- **테이블 간격**: 같은 8개 자세에서 공구 최저점은 상판 위 63–148 mm다. 자세 사이 관절 직선 이동 중에는 48 mm다.
+
+## 8. 첫 실기 사이클 (AG-95, 2026-12-03)
+
+작성자가 단계마다 허락하는 방식으로 한 바퀴를 돌렸다. 순서는 장착 → 빼기 → home → 다시 걸기 → release →
+재장착 → 빼기 → home이고, 각 동작은 아래 단일 명령으로 했다. 로봇을 움직이는 명령은 설명하고 허락을 받은 뒤에만 실행한다.
+
+```bash
+PYTHONNOUSERSITE=1 python3 tool_change.py lock | release
+PYTHONNOUSERSITE=1 python3 tool_change.py line --by -0.126,0,0     # 지금 자리에서 직선 한 구간 (base, m)
+PYTHONNOUSERSITE=1 python3 tool_change.py goto ag95 entry          # MoveIt으로 entry(또는 exit|approach) 끝점까지
+PYTHONNOUSERSITE=1 python3 tool_change.py home                     # tool_rack.yaml의 home으로 (MoveIt)
+```
+
+**bringup.** AG-95 USB가 응답했다 안 했다 해서(24 V나 RS485 선 확인 필요) 그리퍼를 빼고 띄웠다.
+`gripper_connection:=robot`을 주면 config의 `required: false`로 그리퍼 없이 계속 뜬다.
+MoveIt 모델에는 AG-95와 툴체인저, 카메라 마운트가 그대로 들어간다.
+
+```bash
+ros2 launch cho_bringup_fr5 bringup_real_moveit.launch.py \
+  config_file:=$HOME/sdl_ws/src/sdl_project/scripts/real_cell/fr5_stage1.config.yaml \
+  gripper_connection:=robot floor_size:=0.78,0.84,0.10 floor_position:=0.267,0.0,-0.05
+```
+
+**작성자가 맞춘 값** (`tool_rack.yaml`의 `ag95`):
+
+| | 값 | 이유 |
+|---|---|---|
+| 거치대 위치 | 축 x 0.712, **y 0.316** | 테이블 +x 모서리의 +y 쪽 끝. 설계의 y 0이 아니다 |
+| docked | wrist3 (0.712, 0.316, 0.433) | 툴을 든 채 포크에 앉힌 자세. release 직전에 다시 teach |
+| exit (툴을 든 채 나가기) | 4.3 mm 들기 → −x 126 mm → 위로 80 mm | 2.7 mm / 76 mm로는 부족했다 |
+| entry (툴을 든 채 들어오기) | 위에서 내려와 docked +1 mm 높이로 +x 126 mm → 1 mm 내려 앉히기 | exit 높이(4.3 mm)로 넣으면 너무 높았다 |
+| press | 1 mm | 출력한 거치대가 AG-95를 놓으면 약 1 mm 처진다. undock은 docked보다 1 mm 눌러 lock하고 다시 올라온 뒤 나간다 |
+| approach (빈 master) | 위로 80 mm → −x 76 mm | slave 링이 master 안으로 약 20 mm 들어가므로 먼저 수직으로 뺀다 |
+| home | 툴 수직, wrist3 (0.300, −0.128, 0.595) | 레지스트리 home 1은 툴이 11° 기울고 AG-95가 테이블에 가깝다. 녹화 궤적이 home 1에서 시작하므로 레지스트리는 그대로 두고 `tool_rack.yaml`에 따로 둔다 |
+| 카메라 마운트 | `camera_mount_deg: 270` | 09-22와 반대 방향으로 달았다. 결합 자세에서 거치대 윗면보다 약 25 mm 위, 경로 내내 테이블 위 208 mm 이상 |
+
+이제 `undock ag95` / `dock ag95`가 위 순서를 그대로 한다. 가짜 로봇으로 단계와 높이를 확인했고, 실기로는 아직 한 번에 돌려보지 않았다.
+- **undock:** approach 끝 → +x 76 → 아래로 80(docked) → 1 mm 누르기 → lock → 1 mm 올리기 → 4.3 mm 들기 → −x 126 → 위로 80
+- **dock:** entry 끝 → 아래로 83.3(docked +1 mm) → +x 126 → 1 mm 내려 앉히기 → release → 위로 80 → −x 76
+
+```bash
+PYTHONNOUSERSITE=1 python3 tool_change.py undock ag95 --home
+PYTHONNOUSERSITE=1 python3 tool_change.py dock ag95 --home
+```
+
+**아직 맞지 않는 것: MoveIt 모델의 AG-95 길이.**
+- FK와 터치오프(플랜지 → 조 끝 371.6 mm, 링 포함 375.6)로 계산하면, 결합 자세에서 조 끝이 상판보다 약 33 mm 아래여야 한다.
+- 실제로는 위에 있다(작성자 확인).
+- 그래서 빼낸 직후 높이에서는 MoveIt이 "floor와 gripper_base_link 충돌"이라며 home을 거부한다. exit의 마지막 80 mm 상승 뒤에는 계획된다.
+- 링을 단 상태로 `jaw_touchoff.py` 터치오프를 다시 해서 `tool_changer.length`를 고쳐야 한다.
+
+
+**반복 시험 (새 거치대, 2026-12-03 오후).**
+- `dock ag95 --home` / `undock ag95 --home`을 번갈아 5사이클 돌렸다. 1–4사이클의 8개 명령은 모두 성공했고, 각각 49–50 s였다.
+- 5사이클 dock에서는 release 뒤 빈 master가 18 mm 올라가다가 막혔다. j3 추종 오차가 0.1 rad를 넘었고, 작성자가 비상정지를 눌렀다.
+- **원인은 거치대에 낀 AG-95 케이블이었다(작성자).** 케이블은 거치대에 걸리지 않게 늘어뜨린다(`hardware/ag95_rack` README).
+- 그 전에 결합 자세를 +x로 1 mm 옮기고(release를 조금 더 안쪽에서 하도록, 작성자), entry 높이를 +4 mm로 바꿨다.
