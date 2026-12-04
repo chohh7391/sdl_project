@@ -191,7 +191,10 @@ pouring_controller:
       # touched off on the bench at 371.6 mm from the flange face, less the
       # AG-95's own 200.0 mm. So this is 0.270 + 0.1716. NOT yet checked on a
       # dry run: compare the "Pour geometry" line with a ruler before the first
-      # pour on the changer.
+      # pour on the changer. With the D435 wrist mount clamped under the
+      # Magbot (fr5_stage1.config.yaml tool_changer.camera_mount_deg), its 4 mm
+      # ring makes this 0.4456, and hand_boxes' four z values +0.004: nothing
+      # here switches with the mount, so edit both by hand when it goes on.
       grasp_depth: 0.4416
       max_depth_error: 0.04
       approach_axis_in_ee: [0.0, 0.0, 1.0]

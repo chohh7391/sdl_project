@@ -59,6 +59,13 @@ MoveIt·RViz의 그리퍼는 실제보다 15 mm 짧다(5절).
 - 반경을 주면 cuTAMP가 툴체인저를 구로 덮는다. 이 구와 그리퍼 몸통 구는 `gripper_base_link`에 붙어 forearm과의 충돌도 검사된다.
 - 반경 0.09는 사진으로 잡은 **임시값**이다. 축에서 가장 먼 점을 재서 두 곳(`record_transfer_real.sh` 기본값, `fr5_stage1.config.yaml`)을 함께 바꾼다.
 - `grasp_depth`는 첫 주입 전에 빈 비커 dry run에서 "Pour geometry" 줄을 자로 확인한다.
+- 손목 D435 마운트(`hardware/fr5_d435_mount`)를 플랜지와 Magbot 사이에 달면 링 4 mm만큼 아래 전부가 멀어진다.
+  - 설정 세 곳을 함께 켠다.
+    - `fr5_stage1.config.yaml`의 `tool_changer.camera_mount_deg`
+    - `plan_remote.sh` 앞의 `SDL_WRIST_CAMERA_MOUNT_DEG`
+    - pour controller의 `grasp_depth`/`hand_boxes`(+0.004)
+  - 그러면 팔, 기둥, 카메라가 MoveIt과 cuTAMP의 충돌체가 된다.
+  - 상세와 점검 결과(가림 포함)는 TOOL_CHANGE.md §7에 있다.
 
 ## 2. 로컬 bringup 순서
 

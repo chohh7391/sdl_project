@@ -83,8 +83,16 @@ def grasp_offset_from_urdf(urdf=URDF, flange=0.0):
 
 
 def flange_of(env):
-    """The adapter flange a run was recorded with (SCENE_ENV.txt), in metres."""
-    return float(env.get("SDL_GRIPPER_FLANGE_M", "0") or 0.0)
+    """Flange face -> gripper a run was recorded with (SCENE_ENV.txt), in metres.
+
+    The stack (SDL_GRIPPER_FLANGE_M) plus, when SDL_WRIST_CAMERA_MOUNT_DEG is
+    set, the 4 mm ring of the D435 wrist mount clamped under it -- the same sum
+    cuTAMP's flange.py moves its gripper out by.
+    """
+    flange = float(env.get("SDL_GRIPPER_FLANGE_M", "0") or 0.0)
+    if (env.get("SDL_WRIST_CAMERA_MOUNT_DEG") or "").strip():
+        flange += 0.004
+    return flange
 
 
 #: How far inside the target's mouth radius the lip has to land. 2 mm is what

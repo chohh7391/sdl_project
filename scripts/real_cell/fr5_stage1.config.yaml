@@ -38,7 +38,18 @@ fr5:
   #   radius  PLACEHOLDER, not measured: generous enough for the side modules
   #           seen in a photo. Replace it with the farthest point of the changer
   #           (modules, M8 connectors, plate corners) from the flange axis.
+  #   camera_mount_deg  set only while the D435 wrist mount
+  #           (hardware/fr5_d435_mount, mount_ir.stl) is clamped between the
+  #           flange and the Magbot. Its 4 mm ring moves everything below it out
+  #           by 4 mm (the description adds it; `length` stays the Magbot's own
+  #           170.8), and its arm, stalk and camera become collision boxes. The
+  #           value is the arm's azimuth about the flange axis, degrees from
+  #           tool_tcp +x towards +y: 90 is +y, as it was mounted on 2026-09-22.
+  #           Re-check the jaw tip with jaw_touchoff.py afterwards (expect -4 mm).
   tool_changer:
     length: 0.1708
     radius: 0.09
+    # 2026-12-03: mounted under the Magbot with the arm the OPPOSITE way to
+    # 2026-09-22 (author), i.e. toward tool_tcp -y.
+    camera_mount_deg: 270
   controller_name: joint_space_position_controller

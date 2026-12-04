@@ -143,6 +143,13 @@ def _apply_gripper_flange(robot_prim_path):
     radius = float(raw_r) if raw_r else 0.0
     if not 0.0 <= radius <= 0.15:
         raise ValueError("SDL_GRIPPER_FLANGE_RADIUS_M=%r: the radius is metres, 0..0.15" % raw_r)
+    # The D435 wrist mount clamped under the stack (SDL_WRIST_CAMERA_MOUNT_DEG,
+    # flange.py): its 4 mm ring moves the gripper out too. It is not drawn;
+    # cuTAMP's spheres are what keep plans clear of it.
+    camera = os.environ.get("SDL_WRIST_CAMERA_MOUNT_DEG", "").strip()
+    changer_m = flange
+    if camera:
+        flange += 0.004
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
     from isaacsim.core.utils.stage import get_current_stage
 
@@ -182,10 +189,10 @@ def _apply_gripper_flange(robot_prim_path):
             pos = joint.GetLocalPos0Attr().Get()
             joint.GetLocalPos0Attr().Set(Gf.Vec3f(pos[0], pos[1], pos[2] + flange))
             anchors.append(prim.GetName())
-    print("[Task] gripper on a %.1f mm adapter flange (SDL_GRIPPER_FLANGE_M): body, %d finger "
+    print("[Task] gripper on a %.1f mm adapter flange (SDL_GRIPPER_FLANGE_M%s): body, %d finger "
           "bodies (%s) and %d wrist joints (%s) moved out along the tool axis"
-          % (flange * 1e3, len(fingers), ", ".join(sorted(p.GetName() for p in fingers)),
-             len(anchors), ", ".join(sorted(anchors))))
+          % (flange * 1e3, " + the wrist camera mount's 4 mm ring" if camera else "", len(fingers),
+             ", ".join(sorted(p.GetName() for p in fingers)), len(anchors), ", ".join(sorted(anchors))))
     if radius > 0.0:
         # The tool changer itself, drawn in the gap so the twin's films show it.
         # Visual only: cuTAMP's spheres are what keep plans clear of it, and a
@@ -196,11 +203,11 @@ def _apply_gripper_flange(robot_prim_path):
             changer = UsdGeom.Cylinder.Define(stage, body.GetPath().AppendChild("tool_changer"))
             changer.CreateAxisAttr("Z")
             changer.CreateRadiusAttr(radius)
-            changer.CreateHeightAttr(flange)
+            changer.CreateHeightAttr(changer_m)
             changer.CreateDisplayColorAttr([Gf.Vec3f(0.72, 0.72, 0.75)])
-            changer.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, -flange / 2.0))
+            changer.AddTranslateOp().Set(Gf.Vec3d(0.0, 0.0, -changer_m / 2.0))
             print("[Task] tool changer drawn: %.1f mm long, r %.1f mm (SDL_GRIPPER_FLANGE_RADIUS_M)"
-                  % (flange * 1e3, radius * 1e3))
+                  % (changer_m * 1e3, radius * 1e3))
         except Exception as error:  # noqa: BLE001 -- cosmetic, never fatal
             print("[Task] WARNING: tool changer not drawn (%s); planning is unaffected" % error)
 

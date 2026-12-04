@@ -57,6 +57,14 @@ export SDL_GLASSWARE="${SDL_GLASSWARE:-real}"
 #                   cuTAMP cover the changer with spheres. 0.09 is a PLACEHOLDER
 #                   until the changer's farthest point from the axis is measured
 #                   (scripts/real_cell/fr5_stage1.config.yaml, tool_changer).
+#   SDL_WRIST_CAMERA_MOUNT_DEG  the D435 wrist mount (hardware/fr5_d435_mount)
+#                   clamped between the flange and the Magbot: its 4 mm ring moves
+#                   the gripper out by that much more and cuTAMP covers its arm,
+#                   stalk and camera with spheres. The value is the arm's azimuth
+#                   about the flange axis, degrees from wrist3_link +x towards +y
+#                   (90 = +y), and must match fr5_stage1.config.yaml's
+#                   tool_changer.camera_mount_deg. Unset = no mount; not defaulted
+#                   here, since the mount is on only when the author says it is.
 export SDL_GRIPPER_FLANGE_M="${SDL_GRIPPER_FLANGE_M:-0.1716}"
 export SDL_GRIPPER_FLANGE_RADIUS_M="${SDL_GRIPPER_FLANGE_RADIUS_M:-0.09}"
 export SDL_TABLE_Z_M="${SDL_TABLE_Z_M:--0.013}"
