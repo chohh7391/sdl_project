@@ -10,6 +10,12 @@
 # passed but the author wants 1 mm more).
 # ag95 docked moved 1 mm along +x (author, after the 15:5x dock: release a little further in);
 # the pose taught at the rack was [0.553604, -2.256064, -1.014724, -1.436, 1.532173, 2.138198].
+# stir_rod (2026-12-04): the author hand-taught the master onto the washer with the tool axis
+# 2.44 deg off vertical, [-0.330770, -2.167344, -1.260226, -1.274001, 1.529595, 2.137435]; it
+# locked and undocked from there. docked here is that pose turned vertical about the seat (base
+# z 0.181 on its axis), at the author's request; the loaded dock and release went in at it.
+# Empty or loaded, the flange moves 3.5 mm over the stop lips, 82 mm along x (the design's
+# 52 mm was not enough) and 120 mm up (wrist3 z 0.517 for MoveIt).
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
@@ -28,4 +34,14 @@ slots:
     - [0.0, 0.0, 0.004]
     - [-0.126, 0.0, 0.0]
     - [0.0, 0.0, 0.0803]
+  stir_rod:
+    docked: [-0.342878, -2.174968, -1.244362, -1.293055, 1.570793, 2.12555]
+    approach:
+    - [0.0, 0.0, 0.0035]
+    - [-0.082, 0.0, 0.0]
+    - [0.0, 0.0, 0.12]
+    exit:
+    - [0.0, 0.0, 0.0035]
+    - [-0.082, 0.0, 0.0]
+    - [0.0, 0.0, 0.12]
 home: [-0.0836, -1.1262, -1.8654, -1.7209, 1.5708, 0.0849]

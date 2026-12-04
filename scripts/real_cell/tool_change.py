@@ -51,7 +51,8 @@ the flange clear of it first.
 
 Each line runs on the trajectory controller at a cosine speed profile peaking
 at --approach-speed (default 20 mm/s: 8 cm in 6.3 s), and stops at its end, so
-a path turns its corners at rest. The Magbot pulses go out through the
+a path turns its corners at rest. MoveIt moves (goto, home, the way to a slot)
+last at least the furthest joint's travel over --joint-speed (default 0.25 rad/s). The Magbot pulses go out through the
 core's /tool_io_controller/tool_io (a bringup with tool_io on); the arm stands
 still for them. Nothing confirms the coupling: watch it, and the log records
 what was commanded. --offline plans on the description expanded from xacro
@@ -231,6 +232,7 @@ class Cell:
         self.jtc = ActionClient(self.node, FollowJointTrajectory, '/%s/follow_joint_trajectory' % JTC)
         self.tool_io = ActionClient(self.node, ToolIO, TOOL_IO)
         self.via = via
+        self.joint_speed = 0.25
         if via == 'moveit':
             from cho_robot_config import controller_action_name, moveit_bridge_node
             self.moveit = ActionClient(self.node, JointSpace,
@@ -293,8 +295,10 @@ class Cell:
         if out is None or not out.ok:
             raise RuntimeError('could not switch to %s (active: %s)' % (JTC, sorted(active)))
 
-    def go_to(self, joints, speed=0.25):
-        """A joint move to `joints`: by MoveIt, or straight in joint space at `speed` rad/s."""
+    def go_to(self, joints, speed=None):
+        """A joint move to `joints`: by MoveIt, or straight in joint space at `speed` rad/s
+        (default self.joint_speed, --joint-speed)."""
+        speed = speed or self.joint_speed
         q0 = self.current()
         if max(abs(a - b) for a, b in zip(q0, joints)) < 1e-3:
             return
@@ -451,6 +455,9 @@ def main():
                     help='teach: undock locks this far below docked [m], then comes back up')
     ap.add_argument('--via', choices=['moveit', 'direct'], default='moveit')
     ap.add_argument('--approach-speed', type=float, default=0.020, help='peak speed on the line [m/s]')
+    ap.add_argument('--joint-speed', type=float, default=0.25,
+                    help='MoveIt (goto, home, the way to a slot): the joint that moves furthest goes no'
+                         ' faster than this [rad/s]; the bringup\'s MoveIt scaling may still slow it')
     ap.add_argument('--home', action='store_true', help='dock/undock/change: end at the registry\'s task home')
     ap.add_argument('--dry-run', action='store_true', help='plan and print, move nothing')
     ap.add_argument('--offline', action='store_true', help='plan on the xacro description, no robot')
@@ -487,6 +494,8 @@ def main():
             ap.error('line --by X,Y,Z, 0.5 mm to 0.25 m')
     if not 0.001 <= a.approach_speed <= 0.05:
         ap.error('--approach-speed is 0.001-0.05 m/s')
+    if not 0.05 <= a.joint_speed <= 1.0:
+        ap.error('--joint-speed is 0.05-1.0 rad/s')
     rack = load_rack(a.rack)
     for name in a.slots if a.command != 'teach' else []:
         if name not in rack['slots']:
@@ -497,6 +506,7 @@ def main():
         return 0 if show(model, data, fid, rack, a.slots or sorted(rack['slots'])) else 1
 
     cell = Cell(a.via)
+    cell.joint_speed = a.joint_speed
     log = Log(LOG)
     try:
         if a.command == 'teach':

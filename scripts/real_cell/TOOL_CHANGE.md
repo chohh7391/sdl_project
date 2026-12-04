@@ -296,3 +296,42 @@ PYTHONNOUSERSITE=1 python3 tool_change.py dock ag95 --home
 - 5사이클 dock에서는 release 뒤 빈 master가 18 mm 올라가다가 막혔다. j3 추종 오차가 0.1 rad를 넘었고, 작성자가 비상정지를 눌렀다.
 - **원인은 거치대에 낀 AG-95 케이블이었다(작성자).** 케이블은 거치대에 걸리지 않게 늘어뜨린다(`hardware/ag95_rack` README).
 - 그 전에 결합 자세를 +x로 1 mm 옮기고(release를 조금 더 안쪽에서 하도록, 작성자), entry 높이를 +4 mm로 바꿨다.
+
+## 9. 첫 실기 사이클 (막대 툴, 2026-12-04)
+
+작성자가 펜던트로 빈 master를 거치대의 막대 툴 와샤 위에 앉혀 teach했다. 그 자리에서 한 단계씩 허락을 받아 돌렸다.
+
+**undock (teach 자세에서).**
+- lock → 위로 3.5 mm → −x 52 mm → 더 빼기 (작성자) −x 30 mm → 위로 120 mm → home. 모두 성공했다.
+- 설계(`hardware/stir_tool` README)의 52 mm로는 모자라서, 빼는 거리는 **82 mm**다.
+- 위로는 171.5 mm 대신 120 mm만 올린다. 결합 자세에서 wrist3가 0.393이라 120 mm면 0.517이 된다.
+  MoveIt의 AG-95 모델(wrist3 아래 0.4756)이 바닥보다 41 mm 위에 오고, home이 계획된다.
+
+**teach 자세는 2.4° 기울어 있었다.**
+- FK로 보면 툴 축이 수직에서 2.44° 기울었다. AG-95 docked teach(12-03)도 2.24°였다.
+- 툴 좌표계에서 본 기울기 방향은 둘이 0.3° 안으로 같다. 둘 다 j5가 90°에서 약 2.3° 벗어나 있다.
+- 그래서 손 teach의 우연한 오차라기보다 계통적인 원인일 수 있다. 후보는 자석면과 플랜지 축 사이의 쐐기, 또는 j5 영점이다. 아직 확인하지 않았다.
+- 작성자 결정: 막대 툴 결합 자세는 **수직**으로 쓴다. `tool_rack.yaml`의 `stir_rod` docked는 teach 자세를 뿌리 자리(base z 0.181) 중심으로 2.44° 돌린 것이다. 와샤 높이에서 옆으로 약 0.5 mm 움직인다.
+
+**dock (수직 자세로).**
+- 툴을 든 채 MoveIt으로 접근 끝 → 아래 120 → +x 82 → 아래 3.5 (수직 결합 자세) → release → 위 3.5 → −x 82 → 위 120 → home. 모두 성공했다.
+- 작성자 평: "release 단계 좋았어."
+
+```bash
+PYTHONNOUSERSITE=1 python3 tool_change.py goto stir_rod approach         # MoveIt으로 접근 끝까지
+PYTHONNOUSERSITE=1 python3 tool_change.py leg stir_rod approach 3 in     # 3 → 2 → 1 in, 그다음 lock|release
+PYTHONNOUSERSITE=1 python3 tool_change.py leg stir_rod approach 1 out    # 1 → 2 → 3 out, 그다음 home
+```
+
+**undock (수직 자세로).** 빈 master로 접근 끝 → 아래 120 → +x 82 → 아래 3.5 → lock → 위 3.5 → −x 82 → 위 120
+→ home. 모두 성공했다. 이제 한 바퀴가 `undock stir_rod --home` / `dock stir_rod --home`과 같은 순서다
+(`stir_rod`는 approach와 exit가 같고 entry가 없다). 이 단일 명령으로는 아직 돌려 보지 않았다.
+
+**속도 (2026-12-04).** `--joint-speed`(MoveIt 이동, 기본 0.25 rad/s)를 새로 넣었다. 직선 40 mm/s, MoveIt 0.5 rad/s로
+`dock stir_rod --home`과 `undock stir_rod --home`이 각각 35 s에 끝났다(20 mm/s, 0.25 rad/s로는 약 55 s).
+남은 시간은 대부분 MoveIt 두 구간(시작 포함 약 10 s, home 약 7 s)이고, bringup의 MoveIt 속도·가속도 배율 0.25가 그 한계다.
+
+```bash
+PYTHONNOUSERSITE=1 python3 tool_change.py dock stir_rod --home --approach-speed 0.04 --joint-speed 0.5
+PYTHONNOUSERSITE=1 python3 tool_change.py undock stir_rod --home --approach-speed 0.04 --joint-speed 0.5
+```
