@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Change tools on the FR5 through the Magbot changer: teach the rack, dock, undock.
 
-    tool_change.py teach SLOT [--approach X,Y,Z ...] [--exit X,Y,Z ...] [--entry X,Y,Z ...] [--press M]
+    tool_change.py teach SLOT [--approach X,Y,Z ...] [--exit X,Y,Z ...] [--entry X,Y,Z ...] [--leave X,Y,Z ...]
+                              [--press M]
                                                     record the docked flange pose of SLOT from /joint_states
     tool_change.py show                             the rack as taught, and each slot's paths
     tool_change.py lock | release                   one Magbot pulse, the arm untouched (bench check)
@@ -40,8 +41,14 @@ entry, dock comes in along the exit reversed. --press M has undock lock the tool
 M lower than docked (the master pressed onto the slave) and come back up to
 docked before it leaves.
 
+The EMPTY flange may also leave after the release another way than it comes in
+for undock: --leave legs, from docked outward, e.g. --leave 0,0,0.0035 --leave
+-0.082,0,0 --leave 0,0,0.12 for the stir rod, which the empty master takes from
+straight above (--approach 0,0,0.12) but leaves the way the loaded one does.
+Without a leave, dock leaves by the approach.
+
 undock: approach end -> approach reversed -> [press] lock pulse [unpress] -> settle -> exit legs
-dock:   entry end    -> entry reversed    -> release pulse -> settle -> approach legs, flange empty
+dock:   entry end    -> entry reversed    -> release pulse -> settle -> leave legs (else approach), flange empty
 
 undock started from the docked pose itself (the arm jogged there, or `teach`
 just run) skips the way in and pulses where it stands. --home ends either
@@ -161,13 +168,14 @@ def show(model, data, fid, rack, names):
 
 
 def describe(model, data, fid, name, slot):
-    """(approach, exit, entry, press path) of a slot, printed; RuntimeError when a leg is unreachable.
-    The exit is the approach when the slot has none, and the entry the exit."""
+    """(approach, exit, entry, press path, leave) of a slot, printed; RuntimeError when a leg is unreachable.
+    The exit is the approach when the slot has none, the entry the exit, and the leave the approach."""
     _, docked = flange_path.fk(model, data, fid, slot['docked'])
     print('%s: docked wrist3 at (%.3f, %.3f, %.3f) m, joints %s'
           % (name, *docked.translation, ['%.4f' % q for q in slot['docked']]))
     got = {}
-    for key, who in (('approach', 'empty, in and out'), ('exit', 'loaded, out'), ('entry', 'loaded, in')):
+    for key, who in (('approach', 'empty, in'), ('exit', 'loaded, out'), ('entry', 'loaded, in'),
+                     ('leave', 'empty, out after release')):
         legs = legs_of(model, data, fid, slot, key)
         if not legs:
             continue
@@ -189,7 +197,7 @@ def describe(model, data, fid, name, slot):
     if press > 0:
         down = flange_path.straight_line(model, data, fid, slot['docked'], [0.0, 0.0, -press])
         print('%s: undock locks %.1f mm below docked, and comes back up before it leaves' % (name, 1000 * press))
-    return approach, exit_, entry, down
+    return approach, exit_, entry, down, got.get('leave', approach)
 
 
 # --------------------------------------------------------------------------- log
@@ -389,10 +397,10 @@ def couple(cell, model, data, fid, rack, name, lock, speed, log, command):
     loaded for dock: the entry, else the exit), pulses, and leaves the way it is
     then loaded (the exit; the approach)."""
     slot = rack['slots'][name]
-    approach, exit_, entry, press = describe(model, data, fid, name, slot)
-    way_in, way_out = (approach, exit_) if lock else (entry, approach)
+    approach, exit_, entry, press, leave = describe(model, data, fid, name, slot)
+    way_in, way_out = (approach, exit_) if lock else (entry, leave)
     key_in = 'approach' if lock else ('entry' if slot.get('entry') else 'exit')
-    key_out = 'exit' if lock else 'approach'
+    key_out = 'exit' if lock else ('leave' if slot.get('leave') else 'approach')
 
     def line(points, mm, step):
         t = flange_path.cosine_times(mm / 1000.0, len(points), speed)
@@ -453,6 +461,9 @@ def main():
     ap.add_argument('--entry', action='append', default=[], metavar='X,Y,Z',
                     help='teach: the loaded flange\'s way IN, as legs from docked outward like --exit'
                          ' (default: the exit)')
+    ap.add_argument('--leave', action='append', default=[], metavar='X,Y,Z',
+                    help='teach: the EMPTY flange\'s way OUT after the release, as legs from docked outward'
+                         ' (default: the approach)')
     ap.add_argument('--press', type=float, default=0.0, metavar='M',
                     help='teach: undock locks this far below docked [m], then comes back up')
     ap.add_argument('--via', choices=['moveit', 'direct'], default='moveit')
@@ -470,7 +481,7 @@ def main():
     # glue a vector to the option before it.
     argv, k = [], 1
     while k < len(sys.argv):
-        if (sys.argv[k] in ('--approach', '--exit', '--entry', '--by') and k + 1 < len(sys.argv)
+        if (sys.argv[k] in ('--approach', '--exit', '--entry', '--leave', '--by') and k + 1 < len(sys.argv)
                 and re.fullmatch(r'-?[\d.]+(,-?[\d.]+){2}', sys.argv[k + 1])):
             argv.append('%s=%s' % (sys.argv[k], sys.argv[k + 1]))
             k += 2
@@ -484,13 +495,13 @@ def main():
     if len(a.slots) != need:
         ap.error('%s takes %d argument(s)' % (a.command, need))
     if a.command == 'goto':
-        if a.slots[1] not in ('approach', 'exit', 'entry'):
-            ap.error('goto SLOT approach|exit|entry')
+        if a.slots[1] not in ('approach', 'exit', 'entry', 'leave'):
+            ap.error('goto SLOT approach|exit|entry|leave')
         a.slots, a.path = a.slots[:1], a.slots[1]
     if a.command == 'leg':
-        if a.slots[1] not in ('approach', 'exit', 'entry') or not a.slots[2].isdigit() \
+        if a.slots[1] not in ('approach', 'exit', 'entry', 'leave') or not a.slots[2].isdigit() \
                 or a.slots[3] not in ('in', 'out'):
-            ap.error('leg SLOT approach|exit|entry K in|out')
+            ap.error('leg SLOT approach|exit|entry|leave K in|out')
         a.slots, a.path, a.k, a.way = a.slots[:1], a.slots[1], int(a.slots[2]), a.slots[3]
     if a.command == 'line':
         by = [float(v) for v in (a.by or '').split(',') if v.strip()]
@@ -530,8 +541,9 @@ def main():
                 sys.exit('each --approach is X,Y,Z in m, the first at least 2 cm long')
             legs = [[float(v) for v in leg.split(',')] for leg in a.exit]
             entry = [[float(v) for v in leg.split(',')] for leg in a.entry]
-            if any(len(leg) != 3 or math.dist([0, 0, 0], leg) < 0.001 for leg in legs + entry):
-                sys.exit('each --exit / --entry is X,Y,Z in m, at least 1 mm long')
+            leave = [[float(v) for v in leg.split(',')] for leg in a.leave]
+            if any(len(leg) != 3 or math.dist([0, 0, 0], leg) < 0.001 for leg in legs + entry + leave):
+                sys.exit('each --exit / --entry / --leave is X,Y,Z in m, at least 1 mm long')
             if not 0.0 <= a.press <= 0.005:
                 sys.exit('--press is 0-0.005 m')
             model, data, fid = flange_path.model_from_urdf(cell.description())
@@ -541,6 +553,8 @@ def main():
                 rack['slots'][a.slots[0]]['exit'] = legs
             if entry:
                 rack['slots'][a.slots[0]]['entry'] = entry
+            if leave:
+                rack['slots'][a.slots[0]]['leave'] = leave
             if a.press:
                 rack['slots'][a.slots[0]]['press'] = a.press
             describe(model, data, fid, a.slots[0], rack['slots'][a.slots[0]])   # refuses an unreachable line
@@ -576,8 +590,8 @@ def main():
             log.row('line', '', 'line %s' % by, True, '%.1f mm in %.1f s' % (mm, t[-1]))
             return 0
         if a.command == 'leg':
-            approach, exit_, entry, _ = describe(model, data, fid, a.slots[0], rack['slots'][a.slots[0]])
-            legs = {'approach': approach, 'exit': exit_, 'entry': entry}[a.path]
+            approach, exit_, entry, _, leave = describe(model, data, fid, a.slots[0], rack['slots'][a.slots[0]])
+            legs = {'approach': approach, 'exit': exit_, 'entry': entry, 'leave': leave}[a.path]
             if not 1 <= a.k <= len(legs):
                 sys.exit('%s has %d legs' % (a.path, len(legs)))
             path, n = legs[a.k - 1]
@@ -599,8 +613,8 @@ def main():
             log.row('leg', a.slots[0], '%s %d %s' % (a.path, a.k, a.way), True, '%.1f mm in %.1f s' % (1000 * n, t[-1]))
             return 0
         if a.command == 'goto':
-            approach, exit_, entry, _ = describe(model, data, fid, a.slots[0], rack['slots'][a.slots[0]])
-            far = {'approach': approach, 'exit': exit_, 'entry': entry}[a.path][-1][0][-1]
+            approach, exit_, entry, _, leave = describe(model, data, fid, a.slots[0], rack['slots'][a.slots[0]])
+            far = {'approach': approach, 'exit': exit_, 'entry': entry, 'leave': leave}[a.path][-1][0][-1]
             if a.dry_run:
                 return 0
             cell.trajectory_controller()

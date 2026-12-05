@@ -23,18 +23,39 @@
 # ag95 doubled to the same at the author's request, not yet run at it (20 mm/s, 0.25: about 50 s).
 # 2026-12-04: both docked poses 2 mm UP for the D435 ring mount's 6 mm ring in place of the old
 # mount's 4 mm one (the stack is 2 mm longer). Before: ag95 [0.551543, -2.263693, -1.001853, -1.441161, 1.532185, 2.136136], stir_rod [-0.342878, -2.174968, -1.244362, -1.293055, 1.570793, 2.125550].
+# 2026-12-05: after work on the camera mount the author expected a shorter stack (about 1 cm). The empty master was
+# lowered onto the AG-95 in 30/10/20/10/5 mm steps and seated, by the author's eye, at wrist3 z 0.4277:
+# 5.0 mm below the docked pose above (the 6 mm-ring guess, never checked live) and 3.0 mm below the
+# 4 mm-ring teach, to within that last 5 mm step. It locked there and left loaded. ag95 docked is now
+# that seated pose; before: [0.551543, -2.263014, -0.9979, -1.445792, 1.532185, 2.136136].
+# The loaded exit lift is 7 mm, up from 4.3 (author, after that first exit). The entry (+4 mm) is unchanged; stir_rod is not yet re-checked.
+# 2026-12-05 stir_rod, found step by step with the author: docked turned to the AG-95 dock's base-frame
+# yaw (j6 ~1.244; the D435 ring mount must clear the rack the same way), centred over the washer by eye
+# (x +5 mm) and lowered in 1 mm steps; the author chose 1 mm below first touch: wrist3
+# (0.6519, -0.3391, 0.3938), 1.7 mm below the 6 mm-ring value. It locked there and left loaded by the exit
+# (lift 3.5, -x 82, up 120) to home. Before: [-0.342878, -2.173616, -1.241311, -1.297458, 1.570793, 2.12555].
+# The empty approach is now straight down from 120 mm above (author: lock = over the tool, then down).
+# The empty master leaves after the release by `leave` (lift 3.5, -x 82, up 120), the author's release
+# order; release was run step by step at these values the same day (OK).
+# NOTE the stack is only ~1 mm shorter (this result), so the ag95 docked above (-5 mm) is ~4 mm too deep:
+# re-find it on the reprinted rack before any ag95 dock or undock.
+# 2026-12-05 stir_rod entry (author): the loaded flange comes in high, +x 82 mm at 123.5 mm over the seat,
+# then straight down onto it in one move, instead of down -> +x at 3.5 mm -> down 3.5. Run once step by
+# step, OK. AUTHOR'S DECISION 2026-12-05: this is the stir rod tool change: lock = over the washer, straight
+# down, lock, lift 3.5, -x 82, up 120; release = beside it high, +x 82, straight down 123.5, release, lift 3.5,
+# -x 82, up 120 (`undock/dock stir_rod`, or `change` with --home).
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
 settle_s: 0.5
 slots:
   ag95:
-    docked: [0.551543, -2.263014, -0.9979, -1.445792, 1.532185, 2.136136]
+    docked: [0.551534, -2.264763, -1.007696, -1.434215, 1.53217, 2.13614]
     approach:
     - [0.0, 0.0, 0.08]
     - [-0.076, 0.0, 0.0]
     exit:
-    - [0.0, 0.0, 0.0043]
+    - [0.0, 0.0, 0.007]
     - [-0.126, 0.0, 0.0]
     - [0.0, 0.0, 0.08]
     entry:
@@ -44,12 +65,16 @@ slots:
     line_speed: 0.04
     joint_speed: 0.5
   stir_rod:
-    docked: [-0.342878, -2.173616, -1.241311, -1.297458, 1.570793, 2.12555]
-    approach:
+    docked: [-0.340213, -2.185361, -1.226839, -1.298777, 1.569585, 1.243895]
+    approach: [0.0, 0.0, 0.12]
+    exit:
     - [0.0, 0.0, 0.0035]
     - [-0.082, 0.0, 0.0]
     - [0.0, 0.0, 0.12]
-    exit:
+    entry:
+    - [0.0, 0.0, 0.1235]
+    - [-0.082, 0.0, 0.0]
+    leave:
     - [0.0, 0.0, 0.0035]
     - [-0.082, 0.0, 0.0]
     - [0.0, 0.0, 0.12]
