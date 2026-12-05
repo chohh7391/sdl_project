@@ -49,3 +49,20 @@ tag36h11, 태그(검은 정사각형) 70 mm, 간격 87.5 mm. 1쪽은 보드(id 1
 APRILTAG_LIB=/opt/ros/humble/lib/x86_64-linux-gnu/libapriltag.so.3 python3 make_beaker_tags.py prescaled
 APRILTAG_LIB=/opt/ros/humble/lib/x86_64-linux-gnu/libapriltag.so.3 python3 make_beaker_tags.py actual
 ```
+
+### 비커 태그만 (beaker1, 2, 3 — 2026-12-05)
+
+`--beakers-only`를 붙이면 보드 없이 위 2쪽만 A4 한 장으로 나온다. 제목은 인식 이름(beaker1/2/3)이 먼저다.
+
+| 파일 | 인쇄 방법 |
+|---|---|
+| `tag36h11_beakers_123_a4.pdf` | **이 PC의 프린터 전용** (91.92 % 미리 보정) |
+| `tag36h11_beakers_123_a4_actual_size.pdf` | 다른 프린터용, "실제 크기 / 100 %" |
+
+- 300 dpi로 렌더링해서 OpenCV로 id 0, 1, 2를 모두 검출했다. 인쇄 후 변 길이는 69.9 mm로 계산됐다.
+- 옵션을 빼고 다시 만든 ABC 두 쪽짜리 PDF는 기존 파일과 픽셀 단위로 같다.
+
+```bash
+APRILTAG_LIB=/opt/ros/humble/lib/x86_64-linux-gnu/libapriltag.so.3 python3 make_beaker_tags.py prescaled --beakers-only
+APRILTAG_LIB=/opt/ros/humble/lib/x86_64-linux-gnu/libapriltag.so.3 python3 make_beaker_tags.py actual --beakers-only
+```

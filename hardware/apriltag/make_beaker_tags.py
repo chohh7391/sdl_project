@@ -2,7 +2,7 @@
 """Two A4 pages of tag36h11: the six-tag calibration board, and beakers A, B and C.
 
     APRILTAG_LIB=/opt/ros/humble/lib/x86_64-linux-gnu/libapriltag.so.3 \\
-        python3 make_beaker_tags.py prescaled|actual [OUT.pdf]
+        python3 make_beaker_tags.py prescaled|actual [--beakers-only] [OUT.pdf]
 
 Page 1 is cho_camera_calibration's board (targets/make_tag_board.py): ids 10-15,
 70 mm squares on an 87.5 mm pitch, two columns by three rows, corner crosses,
@@ -25,6 +25,10 @@ margin.
 everything is drawn 1/0.91919 larger so the print lands at 70 mm (see
 make_tag_board.py). `actual` is drawn at size, for a printer set to 100 %.
 Either way, measure the ruler and a square after printing.
+
+`--beakers-only` writes page 2 alone (tag36h11_beakers_123_a4*.pdf), headed by
+the perception names beaker1/2/3, for reprinting the beaker tags without the
+board.
 
 Vector cells, not a bitmap, and the bits come from libapriltag itself, as in
 make_tag_board.py.
@@ -77,7 +81,10 @@ def bitmap(tag_id):
     return img
 
 
-MODE = sys.argv[1] if len(sys.argv) > 1 else ''
+ARGS = sys.argv[1:]
+ONLY_BEAKERS = '--beakers-only' in ARGS
+ARGS = [a for a in ARGS if a != '--beakers-only']
+MODE = ARGS[0] if ARGS else ''
 if MODE not in ('prescaled', 'actual'):
     sys.exit(__doc__)
 #: What the printer does to the page: this PC's driver shrinks A4 to 273/297
@@ -183,14 +190,15 @@ def beaker_page(pdf):
         x, y = places[letter]
         draw_tag(pdf, tag_id, x, y)
         corner_marks(pdf, x, y, PLATE_MM, PLATE_MM)
-        text(pdf, x, y + PLATE_MM + 2.5, 'Beaker %s   (%s, tag36h11 id %d)' % (letter, name, tag_id),
-             size=10.0, font='Helvetica-Bold', limit=PLATE_MM)
+        heading = ('%s   (beaker %s, tag36h11 id %d)' % (name, letter, tag_id) if ONLY_BEAKERS else
+                   'Beaker %s   (%s, tag36h11 id %d)' % (letter, name, tag_id))
+        text(pdf, x, y + PLATE_MM + 2.5, heading, size=10.0, font='Helvetica-Bold', limit=PLATE_MM)
         text(pdf, x, y - 4.0, 'this edge (printed bottom) -> bridge / beaker side of the mount',
              size=5.5, limit=PLATE_MM)
     # The legend, in the free quarter beside C.
     lx, ly = places['B'][0], places['C'][1] + PLATE_MM - 4.0
     lines = [
-        ('Helvetica-Bold', 'Beaker tags A, B, C'),
+        ('Helvetica-Bold', 'beaker1, beaker2, beaker3 tags' if ONLY_BEAKERS else 'Beaker tags A, B, C'),
         ('Helvetica', SCALE_NOTE[:SCALE_NOTE.index(':') + 1]),
         ('Helvetica', SCALE_NOTE[SCALE_NOTE.index(':') + 2:]),
         ('Helvetica', 'Printed: square %.1f mm, plate %.1f mm.' % (TAG_MM, PLATE_MM)),
@@ -212,12 +220,15 @@ def beaker_page(pdf):
     pdf.showPage()
 
 
-out = sys.argv[2] if len(sys.argv) > 2 else (
-    'tag36h11_board_beakers_ABC_a4%s.pdf' % ('' if MODE == 'prescaled' else '_actual_size'))
+out = ARGS[1] if len(ARGS) > 1 else (
+    'tag36h11_%s_a4%s.pdf' % ('beakers_123' if ONLY_BEAKERS else 'board_beakers_ABC',
+                              '' if MODE == 'prescaled' else '_actual_size'))
 pdf = canvas.Canvas(out, pagesize=A4)
-pdf.setTitle('tag36h11 70 mm board + beakers A B C, %s' % (
+pdf.setTitle('tag36h11 70 mm %s, %s' % (
+    'beaker1 beaker2 beaker3 (ids 0 1 2)' if ONLY_BEAKERS else 'board + beakers A B C',
     'pre-scaled %.2f%%' % (100 * DRIVER_SCALE) if MODE == 'prescaled' else 'actual size'))
-board_page(pdf)
+if not ONLY_BEAKERS:
+    board_page(pdf)
 beaker_page(pdf)
 pdf.save()
 print('wrote %s (%s): tags drawn %.2f mm to print %.1f mm' % (out, MODE, d(TAG_MM), TAG_MM))
