@@ -27,14 +27,20 @@ USB 3 ports, listed infra1 848x480 at up to 10 Hz, and delivered NO frames in an
 (848x480x10, 640x480x15, 480x270x30, one camera alone, and librealsense's own
 rs-hello-realsense / rs-record without ROS): "Frames didn't arrive within 5 seconds".
 d435_profile / d435_stream stay as arguments for a camera that does stream on USB 2.
+
+Everything started here gets config/real/fastdds_large_images.xml as its Fast DDS
+profile (fastdds_profile:='' to leave the environment alone). Fast DDS's default
+512 KB shared-memory segment drops most of the OAK's 0.92 MB left frames between
+processes on this machine: /side_1/detections ran at 2.7 Hz with that default and
+29.2 Hz with the 16 MB segment the file sets (PN64, 2026-12-05).
 """
 
 import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
-from launch.conditions import IfCondition
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, SetEnvironmentVariable
+from launch.conditions import IfCondition, LaunchConfigurationNotEquals
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 
@@ -71,6 +77,12 @@ def generate_launch_description():
                               description='both: infra1 plus colour to look at; infra1: tags only.'),
         DeclareLaunchArgument('min_cameras', default_value='1',
                               description='Cameras that must agree before a pose is published.'),
+        DeclareLaunchArgument('fastdds_profile',
+                              default_value=os.path.join(cell, 'config', 'real', 'fastdds_large_images.xml'),
+                              description="Fast DDS profile for every node started here (16 MB shared-memory "
+                                          "segment, for the OAK's 0.92 MB frames); empty leaves the environment."),
+        SetEnvironmentVariable('FASTRTPS_DEFAULT_PROFILES_FILE', LaunchConfiguration('fastdds_profile'),
+                               condition=LaunchConfigurationNotEquals('fastdds_profile', '')),
 
         _include('cho_oak', 'oak.launch.py', {'name': 'side_1'},
                  IfCondition(LaunchConfiguration('side_1'))),

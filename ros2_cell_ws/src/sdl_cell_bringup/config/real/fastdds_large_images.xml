@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  Fast DDS for the perception PC (perception_nuc.launch.py sets
+  FASTRTPS_DEFAULT_PROFILES_FILE to this file for everything it starts).
+
+  Why: Fast DDS's shared-memory transport, which carries every topic between two
+  processes on the same machine, defaults to a 512 KB segment. The OAK's left
+  mono image is 1280x720 mono8, 0.92 MB, larger than that, and on its way from
+  the driver's container to the rectify and apriltag nodes most of those
+  frames were dropped: measured on the PN64 2026-12-05, camera_info arrived at
+  30 Hz but the rectify node got 9 images in 10 s, so /side_1/detections ran at
+  2.7 Hz ("do not appear to be synchronized" every second). The D435's infra1,
+  848x480 mono8 at 0.41 MB, fits in 512 KB and was unaffected (30 Hz).
+
+  With a 16 MB segment the same launch gave /side_1/detections 29.2 Hz and no
+  sync warnings. The segment is the WRITER's: a subscriber started without this
+  file still receives the large frames.
+
+  useBuiltinTransports false replaces the built-in pair, so UDPv4 is listed
+  again: it is what carries poses and TF to the control PC.
+-->
+<profiles xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <transport_descriptors>
+    <transport_descriptor>
+      <transport_id>shm_16mb</transport_id>
+      <type>SHM</type>
+      <segment_size>16777216</segment_size>
+    </transport_descriptor>
+    <transport_descriptor>
+      <transport_id>udpv4</transport_id>
+      <type>UDPv4</type>
+    </transport_descriptor>
+  </transport_descriptors>
+  <participant profile_name="perception_large_images" is_default_profile="true">
+    <rtps>
+      <userTransports>
+        <transport_id>shm_16mb</transport_id>
+        <transport_id>udpv4</transport_id>
+      </userTransports>
+      <useBuiltinTransports>false</useBuiltinTransports>
+    </rtps>
+  </participant>
+</profiles>

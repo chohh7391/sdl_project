@@ -169,11 +169,20 @@ transforms:
   # 0.17 deg tilt included (the 23:09 entry took the board level, as every
   # single-view re-solve before it had): one view, all six tags, 99 frames,
   # reprojection 0.362 px; 1.2 mm and 0.49 deg from 23:09.
+  # RE-SOLVED 2026-12-05 for round two (Access-2026-51865), the cameras on their
+  # new stands: 891.9 mm and 163.56 deg from the 10-03 entry, now on the +y side.
+  # static_cameras.py, one view, board at base (0.405, 0, -0.013) yaw 180 as the
+  # author taped it on 12-04 (WORKFLOW.md; placed by hand, not by board_place.py),
+  # all six tags, reprojection 0.344 px, 0.722 m from the board centre.
+  # RE-SOLVED 2026-12-05 again after the author re-aimed it towards the beakers
+  # (their tags read 21-22 px against the 25 px floor): 63.9 mm and 25.18 deg
+  # from the first 12-05 entry; same board and script, all six tags,
+  # reprojection 0.391 px, 0.676 m from the board centre.
   - name: side_1
     parent_frame: base_link
     child_frame: side_1_mount
-    xyz: [0.55555, -0.33279, 0.37209]
-    quaternion: [-0.303192, 0.249943, 0.703187, 0.592562]
+    xyz: [0.44841, 0.49601, 0.45068]
+    quaternion: [0.311283, 0.279782, -0.719012, 0.554840]
 
   # ----------------------------------------------------------------- side_2
   # The second standing camera. SOLVED 2026-09-28 in the same run as side_1,
@@ -229,8 +238,15 @@ transforms:
   # as 14:10 did, reads 4.3-4.6 mm -- most of that was the level board.) The
   # eight wrist poses' own side_2 views spread 14.8 mm, two of them seeing 2-3
   # tags behind the arm, so they were not used.
+  # RE-SOLVED 2026-12-05 with side_1, same view and board: 697.5 mm and
+  # 40.87 deg from the 10-03 entry, now 0.44 m up on the -y side; all six tags,
+  # reprojection 0.187 px, 0.717 m from the board centre. On the wrist D435's
+  # cable: both of its own USB-C cables linked at USB 2 only (no frames).
+  # RE-SOLVED 2026-12-05 again with side_1, after the author re-aimed it too:
+  # 85.7 mm and 15.00 deg from the first 12-05 entry; all six tags,
+  # reprojection 0.149 px, 0.658 m from the board centre.
   - name: side_2
     parent_frame: base_link
     child_frame: side_2_link
-    xyz: [0.53506, -0.47141, 1.13034]
-    quaternion: [-0.371673, 0.458277, 0.605858, 0.533646]
+    xyz: [0.51542, -0.45996, 0.44489]
+    quaternion: [-0.317497, 0.261823, 0.709368, 0.572225]
