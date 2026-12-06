@@ -113,13 +113,25 @@ transforms:
   # 0.99 deg from the 10-02 entry (re-solves of an untouched mount have moved
   # 0.1-0.8 mm). Reprojection 0.112-0.222 px, board 0.45 mm mean / 0.64 mm worst
   # at z -0.0113, 0.17 deg off level, 0.07 mm from 10-02's board: it had not moved.
+  # RE-SOLVED 2026-12-06 19:4x (~/real_cell_runs/calib_20261206-193056/, solve_data_j6pi.log) for
+  # round two: the D435 now sits on the ring mount under the Magbot (hardware/d435_ring_mount),
+  # turned 180 deg on the flange by the author that day; the entry above was the October
+  # mount's. Empty flange, board taped near base (0.41, -0.01). The handeye_poses.yaml poses
+  # saw the board from the old camera side only (0-4 tags), so they were re-run with j6 turned
+  # by pi (pose 1 dropped: j6 limit) plus the tool-change home (poses_j6pi.yaml): 3-6 tags at
+  # every pose, 28 rotation pairs, reprojection 0.21-0.62 px, board 1.40 mm mean / 2.62 mm
+  # worst across the eight poses at z -0.0112 against a bench at -0.013, 0.24 deg off level.
+  # (A first run on the unturned poses, 3 usable views, came out 0.9 mm from this.) The
+  # camera's infra1 origin is 56.7 mm off the flange axis at azimuth 179 deg from tool_tcp +x
+  # and 127 mm along it from tool_tcp. Composed with the driver's own wrist_link ->
+  # wrist_infra1_optical_frame (root_frames.py there).
   - name: wrist
     parent_frame: wrist3_link
     child_frame: wrist_link
-    xyz: [0.00065, 0.04587, 0.23289]
+    xyz: [-0.05668, 0.00086, 0.22659]
     # x, y, z, w -- the order geometry_msgs uses, NOT the w-first order some
     # CAD tools print.
-    quaternion: [0.541260, -0.534962, 0.459404, 0.458040]
+    quaternion: [0.602953, -0.003914, 0.797742, 0.006332]
 
   # ----------------------------------------------------------------- side_1
   # Eye-to-hand: the OAK stands beside the bench and does not move, so this is
@@ -178,11 +190,16 @@ transforms:
   # (their tags read 21-22 px against the 25 px floor): 63.9 mm and 25.18 deg
   # from the first 12-05 entry; same board and script, all six tags,
   # reprojection 0.391 px, 0.676 m from the board centre.
+  # RE-SOLVED 2026-12-06 in the wrist's hand-eye run above (board pose solved, not assumed):
+  # eight views, spread 0.13 mm, reprojection 0.448-0.479 px. 15 mm and 0.4 deg from the
+  # 12-05 entry although nobody touched it: that solve took the hand-taped board at (0.405, 0)
+  # yaw 180, and this run finds the board 14 mm off in y and 0.6 deg off in yaw, which is
+  # most of it.
   - name: side_1
     parent_frame: base_link
     child_frame: side_1_mount
-    xyz: [0.44841, 0.49601, 0.45068]
-    quaternion: [0.311283, 0.279782, -0.719012, 0.554840]
+    xyz: [0.45568, 0.48295, 0.45063]
+    quaternion: [0.310310, 0.276214, -0.722444, 0.552710]
 
   # ----------------------------------------------------------------- side_2
   # The second standing camera. SOLVED 2026-09-28 in the same run as side_1,
@@ -245,8 +262,13 @@ transforms:
   # RE-SOLVED 2026-12-05 again with side_1, after the author re-aimed it too:
   # 85.7 mm and 15.00 deg from the first 12-05 entry; all six tags,
   # reprojection 0.149 px, 0.658 m from the board centre.
+  # RE-SOLVED 2026-12-06 in the same hand-eye run, after the author re-aimed it to see D, E and
+  # O of the round-two layout, at d435_profile 1280x720x30 (E's tag 29 px; at 848x480 it was
+  # 19 px, under the 25 px floor): eight views, spread 0.13 mm, reprojection 0.284-0.290 px.
+  # At 1280x720 the camera node needs FASTRTPS_DEFAULT_PROFILES_FILE exported in the shell
+  # (the core launch resets the environment; see sdl_project memory / PN64 notes).
   - name: side_2
     parent_frame: base_link
     child_frame: side_2_link
-    xyz: [0.51542, -0.45996, 0.44489]
-    quaternion: [-0.317497, 0.261823, 0.709368, 0.572225]
+    xyz: [0.48833, -0.44534, 0.50076]
+    quaternion: [-0.303526, 0.261302, 0.725277, 0.559971]
