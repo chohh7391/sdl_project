@@ -55,13 +55,22 @@
 # the author: 126 is more than needed, so the exit slide is 100 mm. The dock then ran step by step on these values
 # (entry end, down 80.3, +x 126 at +4 mm, down 4, release, empty up 80, -x 76, home): clean. The entry still slides 126.
 # Then one automatic cycle, `undock ag95 --home` (32 s) and `dock ag95 --home` (34 s): both clean.
+# 2026-12-06 later: the author turned the whole tool 180 deg as it hangs in the rack and the D435 mount 180 deg on the
+# flange to match, so the flange docks with j6 turned by pi (2.1248 -> -1.0182). Found step by step from 80 mm above,
+# centred by eye: seated and locked at wrist3 (0.7192, 0.3121, 0.4288), 5 mm +x, 2 mm +y and 2.9 mm lower than the
+# j6 +2.12 seat; the author chose this as the seat ("Use 0.4288 as seat"). Legs unchanged (exit lift 4, slide 100,
+# up 80; entry +4, 126). Before: ~/real_cell_runs/tool_change/tool_rack_before_rot180_20261206.yaml.
+# The author then docked by hand: entry raised to +5 mm over that seat, set down 4 mm and released 1 mm above it; and
+# re-locked at that same height (wrist3 z 0.4298, "됐어. lock"). docked moved up to it (author: "Yes, both"), so the
+# taught entry (+4) and the release (at docked) reproduce the hand-tuned dock, and the lock is where it held.
+# On it: undock step by step (lock, lift 4, -x 100, up 80, home) clean; `dock ag95 --home` automatic, 28 s, clean.
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
 settle_s: 0.5
 slots:
   ag95:
-    docked: [0.541154, -2.281272, -0.968272, -1.461952, 1.571271, 2.124761]
+    docked: [0.540033, -2.297421, -0.945627, -1.468266, 1.571286, -1.017925]
     approach:
     - [0.0, 0.0, 0.08]
     - [-0.076, 0.0, 0.0]
