@@ -64,6 +64,11 @@
 # re-locked at that same height (wrist3 z 0.4298, "됐어. lock"). docked moved up to it (author: "Yes, both"), so the
 # taught entry (+4) and the release (at docked) reproduce the hand-tuned dock, and the lock is where it held.
 # On it: undock step by step (lock, lift 4, -x 100, up 80, home) clean; `dock ag95 --home` automatic, 28 s, clean.
+# 2026-12-06 stir_rod for the D435 mount turned 180 deg (author: rotation only): j6 1.2439 -> -1.8972, the same xy,
+# lowered step by step from 120 mm above; the author called it seated at wrist3 (0.6520, -0.3395, 0.3932), 0.6 mm
+# below the old docked, and it locked. docked is that pose (author: "Yes, both"); legs unchanged.
+# Before: ~/real_cell_runs/tool_change/tool_rack_before_stir_rot180_20261206.yaml.
+# On it: undock step by step (lock, lift 3.5, -x 82, up 120, home) clean; `dock stir_rod --home` automatic, 35 s, clean.
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
@@ -85,7 +90,7 @@ slots:
     line_speed: 0.04
     joint_speed: 0.5
   stir_rod:
-    docked: [-0.340213, -2.185361, -1.226839, -1.298777, 1.569585, 1.243895]
+    docked: [-0.340718, -2.186424, -1.226452, -1.299081, 1.568909, -1.897185]
     approach: [0.0, 0.0, 0.12]
     exit:
     - [0.0, 0.0, 0.0035]
