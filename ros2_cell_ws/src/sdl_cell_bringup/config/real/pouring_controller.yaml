@@ -197,7 +197,14 @@ pouring_controller:
       # here switches with the mount, so edit both by hand when it goes on.
       # 2026-12-04: the ring mount (hardware/d435_ring_mount) is ON, a 6 mm ring
       # between the flange and the Fairino adapter: 0.4416 + 0.006.
-      grasp_depth: 0.4476
+      # 0.383 from 2026-12-06: the 12-02 touch-off was ~70 mm long. The author's
+      # ruler gives flange face -> AG-95 mounting face 103 mm (ring, adapter and
+      # Magbot in it), and a table touch-off the same evening agrees within 2 mm.
+      # The planner now also holds the vessel axis 10 mm out from the grasp frame
+      # (SDL_GRASP_STANDOFF_M 0.010, record_transfer_real.sh). So this is
+      # 0.270 + 0.103 + 0.010. Same caveat: check the "Pour geometry" line on an
+      # empty-beaker dry run before the first pour.
+      grasp_depth: 0.383
       max_depth_error: 0.04
       approach_axis_in_ee: [0.0, 0.0, 1.0]
       # A beaker measured upright at its grasp may lean this much by the time
@@ -242,7 +249,14 @@ pouring_controller:
       # for the rim, and every height the pour holds is above the rim, so the
       # whole pour came down 30 mm. 0.180 is the rim height the pours were
       # tuned at (FLASK_RIM_Z_M, measured 2026-09-23).
-      receiver_rim_z: 0.180
+      # 0 since 2026-12-06 (author: "use perception"): round two's cell has E on
+      # the pan at the height perception gives, and there it agrees with the
+      # geometry. beaker2's base came out at z 0.083-0.085: the pan top
+      # 0.079 (table -0.013 + SDL_SCALE_TOP_M 0.092) plus the tag mount.
+      # beaker1's base came out at 0.0246 on the 37 mm riser (0.024). So the goal's
+      # rim (perceived base + 0.070, plan_remote.sh) is used, 0.153 on 12-06;
+      # 0.180 would have held every height 27 mm higher.
+      receiver_rim_z: 0.0
       # The lip is held at the height it was brought in at, clamped to these,
       # and comes in over the mouth only as far as the tilt swings the glass
       # and the jaws below it back out past the rim, `lip_gap` clear.
@@ -272,7 +286,14 @@ pouring_controller:
       # pour looked to come down a little too far over the receiver. That run
       # (50 g, lip aligned at 45.0 mm over a rim at 0.180) stopped at 49.17 g
       # and a trim pulse took it to 52.24 g.
-      lip_height: 0.055
+      #
+      # 75 mm since 2026-12-06, 20 mm higher at the author's call, on round
+      # two's cell (a 70 mm beaker E on the pan, rim perceived at 0.153): the
+      # first dry run's align brought D down beside E with its bottom 15 mm
+      # under E's rim and its lip 5 mm outside it, and the author pulled E off
+      # the pan rather than let them meet. At 75 the upright D's bottom stays
+      # 5 mm above the rim.
+      lip_height: 0.075
       # 20 mm since 2026-10-01 (was 12), at the operator's call: in the
       # 2026-09-30 pours (10/30/50 g) the lip poured 12.7-13.2 mm short of the
       # receiver's centre, on the near side, and 0.6-1.3 mm off its line --
@@ -307,7 +328,12 @@ pouring_controller:
       # line along the direction they close is a measurement that far wrong.
       max_centering_error: 0.008
       max_tag_distance: 0.5
-      closing_axis_in_ee: [1.0, 0.0, 0.0]
+      # wrist3_link y since 2026-12-06: on the Magbot the AG-95 sits turned 90 deg
+      # about the tool axis from the bare mount, so its jaws close along wrist3 y
+      # (seen on the first real D grasps; the planner takes it from
+      # SDL_GRIPPER_YAW_DEG 90). With x here, a grasp with the wrist camera on top
+      # puts this axis vertical and every pour is refused.
+      closing_axis_in_ee: [0.0, 1.0, 0.0]
       # The AG-95's jaws closed on a 50 mm vessel, in the EE (wrist3_link)
       # frame, min x y z then max x y z per jaw. ESTIMATED, NOT MEASURED: 20 mm
       # past the glass, +-20 mm about the grasp, and the URDF's jaw sweep
@@ -317,8 +343,10 @@ pouring_controller:
       # gripper sits on: 15 mm on the adapter flange (2026-09-29, 205.4-315.8),
       # 171.6 mm on the Magbot tool changer (2026-12-02, grasp_depth above),
       # and +6 mm for the D435 ring mount's ring (2026-12-04).
-      hand_boxes: [0.025, -0.020, 0.3680, 0.045, 0.020, 0.4784,
-                   -0.045, -0.020, 0.3680, -0.025, 0.020, 0.4784]
+      # 2026-12-06: 103 mm on the measured stack (293.4-403.8), and the boxes
+      # moved from +-x to +-y with the jaws (closing_axis_in_ee above).
+      hand_boxes: [-0.020, 0.025, 0.2934, 0.020, 0.045, 0.4038,
+                   -0.020, -0.045, 0.2934, 0.020, -0.025, 0.4038]
       # Damped least squares on the COMMAND, like task_space_ik_controller. The
       # tolerance must stay well inside lip_gap: it is how far off the path the
       # arm may be and still count as on it.
