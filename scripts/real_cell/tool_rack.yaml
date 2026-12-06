@@ -44,19 +44,30 @@
 # step, OK. AUTHOR'S DECISION 2026-12-05: this is the stir rod tool change: lock = over the washer, straight
 # down, lock, lift 3.5, -x 82, up 120; release = beside it high, +x 82, straight down 123.5, release, lift 3.5,
 # -x 82, up 120 (`undock/dock stir_rod`, or `change` with --home).
+# 2026-12-06 ag95 on the reprinted rack (12-05 base: no key, gap 30, spine 20, post block): found step by step with
+# the author. The tilted hand-taught attitude (2.24 deg off vertical) was turned vertical about the magnet face,
+# centred by eye (net vs the old dock's magnet face: x +3.7 mm, y +2 mm), lowered; the author called it seated at
+# wrist3 (0.7142, 0.3101, 0.4317), 4.0 mm above the 12-05 docked (which was ~4 mm too deep, as the stir rod showed),
+# and it locked there. docked is that pose. Exit lift 7 -> 4 mm (author): seated, the AG-95 disc top is 5 mm under
+# the fork, so 7 would drive it into the fork; 4 leaves 2 over the stops, 1 under the fork. Entry (+4) unchanged.
+# Before: ~/real_cell_runs/tool_change/tool_rack_before_20261206.yaml.
+# The first undock on it (same day, step by step: lock, lift 4, -x 126 then +x 26 back, up 80, home) went clean;
+# the author: 126 is more than needed, so the exit slide is 100 mm. The dock then ran step by step on these values
+# (entry end, down 80.3, +x 126 at +4 mm, down 4, release, empty up 80, -x 76, home): clean. The entry still slides 126.
+# Then one automatic cycle, `undock ag95 --home` (32 s) and `dock ag95 --home` (34 s): both clean.
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
 settle_s: 0.5
 slots:
   ag95:
-    docked: [0.551534, -2.264763, -1.007696, -1.434215, 1.53217, 2.13614]
+    docked: [0.541154, -2.281272, -0.968272, -1.461952, 1.571271, 2.124761]
     approach:
     - [0.0, 0.0, 0.08]
     - [-0.076, 0.0, 0.0]
     exit:
-    - [0.0, 0.0, 0.007]
-    - [-0.126, 0.0, 0.0]
+    - [0.0, 0.0, 0.004]
+    - [-0.1, 0.0, 0.0]
     - [0.0, 0.0, 0.08]
     entry:
     - [0.0, 0.0, 0.004]
