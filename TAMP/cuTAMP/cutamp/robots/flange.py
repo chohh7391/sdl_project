@@ -31,6 +31,15 @@ the stack's (so it needs a radius). The boxes are the core description's
 (cho_description_fr5 fr5_macro.xacro, cho_bringup_fr5 launch_utils); keep the
 three in step.
 
+SDL_GRIPPER_YAW_DEG (degrees, default 0) turns the gripper about the tool axis
+on the stack, from tool0 +x towards +y. The shared model closes the AG-95's jaws
+along wrist3_link x; on the Magbot the real jaws close along wrist3_link y
+(2026-12-06: a replayed grasp closed vertically where the plan's were level, and
+the author's photo shows the jaws across the wrist camera, which the hand-eye
+calibration puts at wrist3 -x), so the real cell sets 90. The jaws are the same
+at +90 and -90. Only the gripper turns: the stack's cylinder is round, and the
+wrist camera mount is bolted to the flange.
+
 The shared files are never edited: a patched copy is written beside each,
 named for the offset.
 """
@@ -46,6 +55,7 @@ import yaml
 ENV = "SDL_GRIPPER_FLANGE_M"
 RADIUS_ENV = "SDL_GRIPPER_FLANGE_RADIUS_M"
 CAMERA_ENV = "SDL_WRIST_CAMERA_MOUNT_DEG"
+YAW_ENV = "SDL_GRIPPER_YAW_DEG"
 #: The D435 wrist mount's ring, under the stack (ring_t in fr5_d435_mount.scad).
 CAMERA_SPACER_M = 0.004
 #: Its boxes in its own frame, metres (+z down the tool axis from the flange
@@ -112,9 +122,26 @@ def camera_mount_deg():
     return value
 
 
-def _tag(flange, radius=0.0, camera=None):
+def gripper_yaw_deg():
+    """The gripper's turn about the tool axis from SDL_GRIPPER_YAW_DEG, or 0."""
+    raw = os.environ.get(YAW_ENV, "").strip()
+    if not raw:
+        return 0.0
+    value = float(raw)
+    if not -360.0 <= value <= 360.0:
+        raise ValueError("%s=%r: the turn is degrees" % (YAW_ENV, raw))
+    return value
+
+
+def _rz(deg):
+    a = math.radians(deg)
+    return np.array([[math.cos(a), -math.sin(a), 0.0], [math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0]])
+
+
+def _tag(flange, radius=0.0, camera=None, yaw=0.0):
     tag = "flange_%gmm" % round(flange * 1e3, 3)
     tag += "_r%gmm" % round(radius * 1e3, 3) if radius > 0.0 else ""
+    tag += "_yaw%gdeg" % round(yaw, 3) if yaw else ""
     return tag + ("_cam%gdeg" % round(camera, 3) if camera is not None else "")
 
 
@@ -171,12 +198,12 @@ def pose_in(urdf, link, ancestor):
     return R, t
 
 
-def patched_urdf(src, flange, radius=0.0, camera=None):
+def patched_urdf(src, flange, radius=0.0, camera=None, yaw=0.0):
     """A copy of *src* with the gripper moved *flange* metres out along the tool axis.
 
     With the wrist camera mount (*camera*, its azimuth) the gripper goes out by
-    its ring as well. Written beside *src*, so package:// and relative mesh
-    paths resolve as before.
+    its ring as well. *yaw* (degrees) turns it about the tool axis. Written
+    beside *src*, so package:// and relative mesh paths resolve as before.
     """
     src = Path(src)
     tree = ET.parse(src)
@@ -190,7 +217,14 @@ def patched_urdf(src, flange, radius=0.0, camera=None):
     # tool0's z is the tool axis (the chain wrist3 -> flange -> tool0 turns and
     # turns back), so the gripper goes out along the joint's own z.
     origin.set("xyz", "%r %r %r" % (x, y, z + _stack_length(flange, camera)))
-    dst = src.with_name("%s.%s%s" % (src.stem, _tag(flange, radius, camera), src.suffix))
+    if yaw:
+        r, p, y0 = (float(v) for v in origin.get("rpy", "0 0 0").split())
+        if abs(r) > 1e-9 or abs(p) > 1e-9:
+            raise ValueError("%s: %s already tilts the gripper (rpy %g %g); a turn about the tool axis "
+                             "is only added to a level joint" % (src, GRIPPER_JOINT, r, p))
+        # tool0's z is the tool axis, and the joint is level, so the turn is its yaw.
+        origin.set("rpy", "0 0 %r" % (y0 + math.radians(yaw)))
+    dst = src.with_name("%s.%s%s" % (src.stem, _tag(flange, radius, camera, yaw), src.suffix))
     tree.write(dst)
     return dst
 
@@ -214,7 +248,7 @@ def stack_spheres(length, radius):
             for k in range(count)]
 
 
-def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None):
+def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None, yaw=0.0):
     """A copy of the sphere table *src* with the gripper's body spheres moved out.
 
     The gripper body is covered by wrist3_link spheres past the flange face.
@@ -226,6 +260,8 @@ def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None):
     ride their own links, which the URDF joint moves. *camera* (an azimuth, with
     a radius only) adds the wrist camera mount's ring to the stack and its
     spheres to STACK_LINK, placed against the flange rather than the gripper.
+    *yaw* turns the gripper's body spheres with it about the tool axis; the
+    stack's spheres are on the axis, and the camera mount's stay with the flange.
     """
     src = Path(src)
     table = yaml.safe_load(open(src))
@@ -247,15 +283,19 @@ def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None):
         if camera is not None:
             # Where the patched joint puts STACK_LINK: out along the tool axis
             # (tool0's z, which is wrist3_link's) by the whole stack.
-            mount = camera_spheres(camera, R, t + np.array([0.0, 0.0, length]))
+            # The patched joint also turns STACK_LINK by *yaw* about the tool
+            # axis; the mount does not turn with it.
+            mount = camera_spheres(camera, R @ _rz(yaw), t + np.array([0.0, 0.0, length]))
         table["collision_spheres"]["wrist3_link"] = before
         table["collision_spheres"][STACK_LINK] = stack_spheres(length, radius) + body + mount
     else:
         keep = min(past, key=lambda s: s["center"][2])
-        moved = [dict(s, center=[s["center"][0], s["center"][1], s["center"][2] + flange])
+        Rz = _rz(yaw)
+        moved = [dict(s, center=[round(float(v), 6) for v in
+                                 Rz @ np.array([s["center"][0], s["center"][1], s["center"][2] + flange])])
                  for s in past]
         table["collision_spheres"]["wrist3_link"] = before + [dict(keep)] + moved
-    dst = src.with_name("%s.%s%s" % (src.stem, _tag(flange, radius, camera), src.suffix))
+    dst = src.with_name("%s.%s%s" % (src.stem, _tag(flange, radius, camera, yaw), src.suffix))
     with open(dst, "w") as f:
         yaml.safe_dump(table, f, sort_keys=False)
     return dst
@@ -263,18 +303,20 @@ def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None):
 
 def apply_to_curobo_cfg(cfg):
     """Point a cuRobo robot config at flange-patched copies, when a flange is set."""
-    flange, radius = flange_m(), flange_radius_m()
+    flange, radius, yaw = flange_m(), flange_radius_m(), gripper_yaw_deg()
     if flange == 0.0:
         if os.environ.get(CAMERA_ENV, "").strip():
             raise ValueError("%s is set but %s is not: the mount is modelled under the stack" % (CAMERA_ENV, ENV))
+        if yaw:
+            raise ValueError("%s is set but %s is not: the turn is applied on the stack" % (YAW_ENV, ENV))
         return cfg
     camera = camera_mount_deg()
     kin = cfg["robot_cfg"]["kinematics"]
     urdf = Path(kin["external_asset_path"]) / kin["urdf_path"]
     spheres = Path(kin["external_robot_configs_path"]) / kin["collision_spheres"]
     kin["collision_spheres"] = str(
-        patched_spheres(spheres, flange, radius, urdf, camera).relative_to(kin["external_robot_configs_path"]))
-    kin["urdf_path"] = str(patched_urdf(urdf, flange, radius, camera).relative_to(kin["external_asset_path"]))
+        patched_spheres(spheres, flange, radius, urdf, camera, yaw).relative_to(kin["external_robot_configs_path"]))
+    kin["urdf_path"] = str(patched_urdf(urdf, flange, radius, camera, yaw).relative_to(kin["external_asset_path"]))
     if radius > 0.0:
         # Checked against the arm like any link, the wrist and the gripper aside.
         # No self-collision buffer of its own: the spheres already over-cover the
@@ -282,11 +324,13 @@ def apply_to_curobo_cfg(cfg):
         kin["collision_link_names"] = list(kin["collision_link_names"]) + [STACK_LINK]
         kin["self_collision_ignore"] = dict(kin["self_collision_ignore"], **{STACK_LINK: list(STACK_IGNORE)})
         kin["self_collision_buffer"] = dict(kin["self_collision_buffer"], **{STACK_LINK: 0.0})
-    print("[cutamp] %s=%g%s%s: gripper %g mm out on its %s%s (%s, %s)"
+    print("[cutamp] %s=%g%s%s%s: gripper %g mm out on its %s%s%s (%s, %s)"
           % (ENV, flange, (", %s=%g" % (RADIUS_ENV, radius)) if radius else "",
              (", %s=%g" % (CAMERA_ENV, camera)) if camera is not None else "",
+             (", %s=%g" % (YAW_ENV, yaw)) if yaw else "",
              _stack_length(flange, camera) * 1e3,
              ("tool changer, r %g mm" % (radius * 1e3)) if radius else "adapter flange",
              (" and the D435 wrist mount's 4 mm ring, its camera at %g deg" % camera) if camera is not None else "",
+             (", turned %g deg about the tool axis" % yaw) if yaw else "",
              kin["urdf_path"], kin["collision_spheres"]))
     return cfg

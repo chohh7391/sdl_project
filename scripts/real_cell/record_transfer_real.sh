@@ -74,8 +74,25 @@ export SDL_GLASSWARE="${SDL_GLASSWARE:-real}"
 #   from 2026-12-04 + the 6 mm ring of the D435 ring mount (hardware/d435_ring_mount),
 #                   clamped between the flange and the Fairino adapter: 0.1716 + 0.006.
 #                   Its camera lies inside the 0.09 radius the changer is covered by.
-export SDL_GRIPPER_FLANGE_M="${SDL_GRIPPER_FLANGE_M:-0.1776}"
+#   from 2026-12-06 0.103, measured by the author with a ruler: flange face to the
+#                   AG-95's mounting face 103 mm, everything between included (ring,
+#                   Fairino adapter, Magbot), and flange face to the closed jaw tip
+#                   about 300 mm (this model: 103 + 200.0 = 303). The 12-02 touch-off
+#                   was about 70 mm long: with 0.1776 the first real D grasp (run
+#                   20261206-201613) stopped short of the beaker and closed on air.
+export SDL_GRIPPER_FLANGE_M="${SDL_GRIPPER_FLANGE_M:-0.103}"
 export SDL_GRIPPER_FLANGE_RADIUS_M="${SDL_GRIPPER_FLANGE_RADIUS_M:-0.09}"
+# The gripper's turn about the tool axis on the stack (flange.py, task.py): the
+# real AG-95 closes along wrist3_link y, the shared model's along x, so 90.
+# Found 2026-12-06: the first real D grasp (run 20261206-201613 seed 2) closed
+# with its jaws vertical where the plan's were level, and the author's photo
+# shows the jaws across the wrist camera (hand-eye: wrist3 -x).
+export SDL_GRIPPER_YAW_DEG="${SDL_GRIPPER_YAW_DEG:-90}"
+# Side-grasp centre 10 mm out from the vessel axis, toward the gripper (cuTAMP
+# samplers.py GRASP_STANDOFF_M). On the axis (0), the real AG-95 held beaker1 but
+# "rather deep" (author, 2026-12-06, run 20261206-213310 seed 2); at 0.010 it
+# held and the author found the depth good (run 20261206-220644 seed 2).
+export SDL_GRASP_STANDOFF_M="${SDL_GRASP_STANDOFF_M:-0.010}"
 export SDL_TABLE_Z_M="${SDL_TABLE_Z_M:--0.013}"
 # Where the plan starts: the tool-change home in tool_rack.yaml, where the real
 # arm stands after `tool_change.py change ... --home`, for every seed (isaacsim

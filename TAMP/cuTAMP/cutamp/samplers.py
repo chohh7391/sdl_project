@@ -39,6 +39,14 @@ from cutamp.utils.shapes import MultiSphere
 #: every measurement so far used); 0.5 = the upper half.
 GRASP_H_FRAC = float(_os.environ.get("SDL_GRASP_H_FRAC", "0.0"))
 
+#: How far (m) the side grasp's centre sits OUT from the vessel axis, horizontally,
+#: toward the gripper. 0 = on the axis (the default, and what every measurement up to
+#: 2026-12-06 used): the jaw line crosses the axis at the grasp frame, 0.17 m out from
+#: the AG-95's base, 31 mm short of the closed fingertips. A positive standoff holds the
+#: vessel nearer the fingertips. Added 2026-12-06 after the first real grasp that held
+#: (seed 2 of run 20261206-213310): the author found it "rather deep".
+GRASP_STANDOFF_M = float(_os.environ.get("SDL_GRASP_STANDOFF_M", "0.0"))
+
 BETA_MIN = float(_os.environ.get("SDL_GRASP_BETA_MIN_DEG", "0.0")) * torch.pi / 180.0
 BETA_MAX = float(_os.environ.get("SDL_GRASP_BETA_MAX_DEG", "18.0")) * torch.pi / 180.0
 
@@ -220,7 +228,10 @@ def grasp_side_sampler(
     lo = h_lo + (h_hi - h_lo) * frac
     h = lo + (h_hi - lo) * torch.rand(num_samples, device=device)
 
-    translation = torch.stack([zeros, zeros, h], dim=1)      # on the vessel axis
+    # On the vessel axis, or GRASP_STANDOFF_M out from it along `radial`, the side the
+    # gripper body is on: the jaw line (tool y, horizontal) then passes that far from
+    # the axis, and the pinch height h is unchanged.
+    translation = torch.stack([GRASP_STANDOFF_M * cos_phi, GRASP_STANDOFF_M * sin_phi, h], dim=1)
     return torch.cat([translation, rpy], dim=1)
 
 

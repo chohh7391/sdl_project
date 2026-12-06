@@ -50,7 +50,14 @@ fr5:
     # 0.1708 is the Magbot's own (touch-off above); + 0.006 for the D435 ring
     # mount's ring, between the flange and the Fairino adapter (2026-12-04).
     # Its camera is not modelled yet: it lies within `radius` of the axis.
-    length: 0.1768
+    # 2026-12-06: 0.103, the author's ruler: flange face to the AG-95's mounting
+    # face 103 mm with the ring, the Fairino adapter and the Magbot in it, and
+    # flange face to the closed jaw tip about 300 mm (103 + 200.8 = 303.8 here).
+    # The 12-02 touch-off above came out about 70 mm long.
+    # NOT modelled here: the AG-95 sits turned 90 deg about the tool axis from
+    # this description (its jaws close along wrist3 y, the model's along x);
+    # the planner and twin take that from SDL_GRIPPER_YAW_DEG.
+    length: 0.103
     radius: 0.09
     # 2026-12-03: mounted under the Magbot with the arm the OPPOSITE way to
     # 2026-09-22 (author), i.e. toward tool_tcp -y.

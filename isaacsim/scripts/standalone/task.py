@@ -159,6 +159,13 @@ def _apply_gripper_flange(robot_prim_path):
     # flange.py): its 4 mm ring moves the gripper out too. It is not drawn;
     # cuTAMP's spheres are what keep plans clear of it.
     camera = os.environ.get("SDL_WRIST_CAMERA_MOUNT_DEG", "").strip()
+    # SDL_GRIPPER_YAW_DEG: the gripper turned about the tool axis on the stack,
+    # as flange.py turns cuTAMP's (the real AG-95 closes along wrist3 y, the
+    # asset's along x; 2026-12-06).
+    raw_yaw = os.environ.get("SDL_GRIPPER_YAW_DEG", "").strip()
+    yaw = float(raw_yaw) if raw_yaw else 0.0
+    if not -360.0 <= yaw <= 360.0:
+        raise ValueError("SDL_GRIPPER_YAW_DEG=%r: the turn is degrees" % raw_yaw)
     changer_m = flange
     if camera:
         flange += 0.004
@@ -201,6 +208,38 @@ def _apply_gripper_flange(robot_prim_path):
             pos = joint.GetLocalPos0Attr().Get()
             joint.GetLocalPos0Attr().Set(Gf.Vec3f(pos[0], pos[1], pos[2] + flange))
             anchors.append(prim.GetName())
+    if yaw:
+        # Turn the gripper about the tool axis, the same three parts: the body by
+        # a rotateZ in its own frame (tool0's z, the tool axis, through its
+        # origin); the finger bodies rigidly about the axis line in the world;
+        # the joints that hang them on wrist3_link by turning their wrist3-side
+        # frames about wrist3's z (the same axis, through its origin). The
+        # fingers' own sides of those joints ride the turned bodies.
+        UsdGeom.Xformable(body).AddRotateZOp(opSuffix="sdl_gripper_yaw").Set(yaw)
+        w3 = UsdGeom.Xformable(wrist).ComputeLocalToWorldTransform(now)
+        centre = w3.ExtractTranslation()
+        direction = w3.TransformDir(Gf.Vec3d(0.0, 0.0, 1.0)).GetNormalized()
+        about_axis = (Gf.Matrix4d().SetTranslate(-centre)
+                      * Gf.Matrix4d().SetRotate(Gf.Rotation(direction, yaw))
+                      * Gf.Matrix4d().SetTranslate(centre))
+        for prim in fingers:
+            xform = UsdGeom.Xformable(prim)
+            world = xform.ComputeLocalToWorldTransform(now) * about_axis
+            local = world * UsdGeom.Xformable(prim.GetParent()).ComputeLocalToWorldTransform(now).GetInverse()
+            xform.ClearXformOpOrder()
+            xform.AddTransformOp(opSuffix="sdl_gripper_yaw").Set(local)
+        turn = Gf.Rotation(Gf.Vec3d(0.0, 0.0, 1.0), yaw)
+        for prim in Usd.PrimRange(root):
+            if not prim.IsA(UsdPhysics.Joint) or prim.GetName() not in anchors:
+                continue
+            joint = UsdPhysics.Joint(prim)
+            pos = joint.GetLocalPos0Attr().Get()
+            joint.GetLocalPos0Attr().Set(Gf.Vec3f(turn.TransformDir(Gf.Vec3d(pos[0], pos[1], pos[2]))))
+            rot = joint.GetLocalRot0Attr().Get()
+            # Gf composes left to right: the joint frame's rotation, then the turn.
+            joint.GetLocalRot0Attr().Set(Gf.Quatf((Gf.Rotation(Gf.Quatd(rot)) * turn).GetQuat()))
+        print("[Task] gripper turned %g deg about the tool axis (SDL_GRIPPER_YAW_DEG): body, %d finger "
+              "bodies and %d wrist joints" % (yaw, len(fingers), len(anchors)))
     print("[Task] gripper on a %.1f mm adapter flange (SDL_GRIPPER_FLANGE_M%s): body, %d finger "
           "bodies (%s) and %d wrist joints (%s) moved out along the tool axis"
           % (flange * 1e3, " + the wrist camera mount's 4 mm ring" if camera else "", len(fingers),
