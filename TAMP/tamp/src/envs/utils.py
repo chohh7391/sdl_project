@@ -8,12 +8,13 @@ from envs.constants import (PLANNER_Z_LIFT, vessel_dims, scale_dims,
                             scale_pose_from_pan, SCALE_TOP_M,
                             TABLE_Z_OFFSET, BEAKER_RISER_M,
                             BEAKER_RISER_XY_M, BEAKER_RISER_Y_M, TAG_PLATE_DIMS_M,
-                            rack_boxes)
+                            rack_boxes, extra_risers)
 from envs.transfer import load_transfer_env
 from envs.stir import load_stir_env
 from envs.default import load_default_env
 from envs.move import load_move_env
 from envs.rearrange import load_rearrange_env
+from envs.place import load_place_env
 import copy
 
 
@@ -83,6 +84,13 @@ ENTITIES = {
 # each one static box that also covers the tool hanging in it.
 for _name, (_centre, _dims) in rack_boxes().items():
     ENTITIES[_name] = Cuboid(name=_name, pose=[*_centre, *unit_quat], dims=list(_dims), color=[120, 120, 160])
+
+# Round two's other risers (envs.constants.extra_risers, SDL_RISERS): D's box and
+# the 80 x 80 mm risers under the other beakers, standing on the bench. Posed by
+# the simulator like every other entity; this is the placeholder.
+for _name, (_xy, (_dx, _dy, _h)) in extra_risers().items():
+    ENTITIES[_name] = Cuboid(name=_name, pose=[_xy[0], _xy[1], TABLE_Z_OFFSET + _h / 2.0, *unit_quat],
+                             dims=[_dx, _dy, _h], color=[90, 90, 90])
 
 
 class TAMPEnvManager:
@@ -161,6 +169,15 @@ class TAMPEnvManager:
                     return_to=return_to,
                 )
 
+            elif name == "place_real":
+
+                env = load_place_env(
+                    entities=self.entities,
+                    movables=self.movables,
+                    statics=self.statics,
+                    ex_collision=self.ex_collision,
+                )
+
             elif name == "stir":
 
                 env = load_stir_env(
@@ -199,7 +216,8 @@ class TAMPEnvManager:
                 )
 
             else:
-                raise ValueError("name should be only 'transfer' or 'stir' or 'default' or 'move' or 'rearrange'")
+                raise ValueError("name should be only 'transfer' or 'stir' or 'default' or 'move' or 'rearrange' "
+                                 "(or a real-cell one: transfer_real, transfer_real_beakers, place_real)")
             
             self.is_update_entities = False
             

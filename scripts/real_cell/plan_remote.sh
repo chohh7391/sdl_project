@@ -56,6 +56,22 @@
 #                   run on three_beakers.yaml (PN64: perception_nuc.launch.py).
 #                   The replay pours from D: relay its pose as held_beaker,
 #                     ros2 run sdl_cell_tasks held_vessel_relay --ros-args -p source:=D
+#   --move NAME --place X,Y
+#                   round two's rearrangement step (envs/place.py, task place_real):
+#                   pick NAME (beaker1/2/3; the planner's "beaker") and set it down
+#                   with its centre at X,Y, on the balance pan or on a riser; the
+#                   other two stay put as obstacles (planner beaker2, beaker3, in
+#                   name order). Nothing is poured (no --material); the replay is
+#                   the recorded trajectory (sdl_trajectory_replay). Implies
+#                   --risers. scripts/real_cell/blocking_rule.py says when to move
+#                   what (case B: O out of D's way; case C: E onto the scale).
+#   --risers        round two's supports: every beaker that is neither on the bar
+#                   (SDL_RISER_XY, SDL_BEAKER_RISER_XY_M x _Y_M) nor on the pan stands
+#                   on its own RISER_SIDE_M (0.080) square riser of the bar's height
+#                   (SDL_BEAKER_RISER_M), centred under it, and so does --place's
+#                   spot when it is off the pan -> SDL_RISERS. The AG-95's level
+#                   side grasp cannot reach a beaker on the bare bench, so every
+#                   beaker it picks or sets down is on one (WORKFLOW.md D1).
 #   --plate1 DEG, --plate2 DEG
 #                   two-beaker cell: the bearing (base frame, from the vessel's
 #                   axis) of each beaker's tag-mount plate, an obstacle beside
@@ -101,6 +117,9 @@
 #                                thick liquid needs more: syrup at flow_index 1
 #                                took 70 s for 10 g (2026-10-03)
 # Without --material the recorded pour is replayed as recorded, weighing nothing.
+# With --material (or --grasp-only) the recorded pour never runs on the arm, so the
+# scorer does not reject a plan for its simulated pour's peak tilt (--min-tilt 0,
+# -> SDL_SCORE_MIN_TILT=0; the author, 2026-12-06). Its lip check still applies.
 #   --home-via moveit|direct     how the arm is taken to the recording's start pose,
 #                                and to home at the start of a recovery sweep:
 #                                moveit (default, collision-checked) needs
@@ -129,7 +148,8 @@
 # Forwarded to the remote when set here: SDL_TABLE_Z_M SDL_BEAKER_RISER_M
 #   SDL_BEAKER_RISER_XY_M SDL_BEAKER_RISER_Y_M SDL_RISER_XY SDL_SCALE_TOP_M
 #   SDL_SCALE_BODY_BEARING_DEG SDL_GRIPPER_FLANGE_M SDL_GRIPPER_FLANGE_RADIUS_M
-#   SDL_WRIST_CAMERA_MOUNT_DEG SDL_GRASP_BETA_MIN_DEG SDL_GRASP_BETA_MAX_DEG SDL_GRASP_H_FRAC PLAN_TIMEOUT
+#   SDL_WRIST_CAMERA_MOUNT_DEG SDL_GRIPPER_YAW_DEG SDL_GRASP_BETA_MIN_DEG SDL_GRASP_BETA_MAX_DEG
+#   SDL_GRASP_H_FRAC SDL_GRASP_STANDOFF_M PLAN_TIMEOUT
 #   CUDA_VISIBLE_DEVICES
 #
 # Real-cell only, like record_transfer_real.sh: never a source of paper numbers.
@@ -162,6 +182,7 @@ BEAKER="" BEAKER_Z="" FLASK="" BEAKER2="" BEAKER2_Z="" RECEIVER="" GRASP_MARKER=
 PLATE1="" PLATE2="" PLATE3="" BEAKER3="" TARGET=flask PERCEIVE=0 FROM="" TO="" OTHER=""
 MATERIAL="" GRAMS="" FLOW="" POUR_TIMEOUT="" HOME_VIA=moveit RECOVER=1 POSTURE_WARN=0 ASSUME=()
 MODE=new STAMP="" REPLAY=0 YES=1 SEEDS=() FORCE_RECOVER=() USE_SEED= REPEAT=1 GRASP_ONLY=0 MEASURE_ONLY=0
+MOVE="" PLACE="" RISERS=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --beaker|--beaker1|--beaker2|--receiver)
@@ -173,6 +194,9 @@ while [[ $# -gt 0 ]]; do
     --plate1)   PLATE1="${2:?--plate1 DEG}"; TARGET=beaker2; shift 2 ;;
     --plate2)   PLATE2="${2:?--plate2 DEG}"; TARGET=beaker2; shift 2 ;;
     --perceive) PERCEIVE=1; shift ;;
+    --move)     MOVE="${2:?--move beaker1|beaker2|beaker3}"; TARGET=beaker2; RISERS=1; shift 2 ;;
+    --place)    PLACE="${2:?--place X,Y}"; shift 2 ;;
+    --risers)   RISERS=1; shift ;;
     --assume)   ASSUME+=("${2:?--assume NAME=X,Y,Z,BEARING}"); shift 2 ;;
     --no-recover) RECOVER=0; shift ;;
     --posture-warn) POSTURE_WARN=1; shift ;;
@@ -210,6 +234,21 @@ esac
 [[ -z "$FLOW" ]] || python3 -c "import sys; sys.exit(not 0 <= float(sys.argv[1]) <= 1)" "$FLOW" 2>/dev/null \
   || die "--flow-index must be in 0..1"
 
+if [[ -n "$MOVE$PLACE" ]]; then
+  [[ -n "$MOVE" && -n "$PLACE" ]] || die "--move and --place go together"
+  [[ $MOVE =~ ^beaker[123]$ ]] || die "--move names beaker1, beaker2 or beaker3, not $MOVE"
+  [[ $PLACE =~ ^-?[0-9.]+,-?[0-9.]+$ ]] || die "--place must be X,Y in metres: $PLACE"
+  [[ -z "$FROM$TO" ]] || die "--move picks one beaker and sets it down; --from/--to pour (one step at a time)"
+  [[ -z "$MATERIAL" && $GRASP_ONLY == 0 && $REPEAT == 1 ]] \
+    || die "--move pours nothing (no --material, --grasp-only, --repeat)"
+  # The planner moves "beaker"; the other two keep their places as beaker2 and
+  # beaker3 (name order), through the same mapping a pour's --from/--to use.
+  FROM="$MOVE"
+  for v in beaker1 beaker2 beaker3; do
+    [[ $v == "$MOVE" ]] && continue
+    if [[ -z "$TO" ]]; then TO=$v; fi
+  done
+fi
 if [[ -n "$FROM$TO" ]]; then
   [[ -n "$FROM" && -n "$TO" ]] || die "--from and --to go together"
   for v in "$FROM" "$TO"; do
@@ -218,7 +257,11 @@ if [[ -n "$FROM$TO" ]]; then
   [[ "$FROM" != "$TO" ]] || die "--from and --to are the same beaker ($FROM)"
   for v in beaker1 beaker2 beaker3; do [[ $v == "$FROM" || $v == "$TO" ]] || OTHER=$v; done
   CELL_TABLE="${CELL_TABLE_THREE:-$CELL_TP/perception/three_beakers.yaml}"
-  echo "=== three beakers: pour from $FROM (planner: beaker) into $TO (beaker2); $OTHER is an obstacle (beaker3)"
+  if [[ -n "$MOVE" ]]; then
+    echo "=== move $MOVE (planner: beaker) to ($PLACE); $TO (beaker2) and $OTHER (beaker3) stay put"
+  else
+    echo "=== three beakers: pour from $FROM (planner: beaker) into $TO (beaker2); $OTHER is an obstacle (beaker3)"
+  fi
 fi
 if [[ ${#ASSUME[@]} -gt 0 ]]; then
   [[ $MODE == new ]] || die "--assume plans a new run; --attach/--fetch take the positions their run recorded"
@@ -348,7 +391,7 @@ plates=""
 [[ -n "$PLATE2" ]] && plates="${plates:+$plates;}beaker2:$PLATE2"
 [[ -n "$PLATE3" && -n "$BEAKER3" ]] && plates="${plates:+$plates;}beaker3:$PLATE3"
 PAN="${FLASK:-0.520,0.320}"   # record_transfer_real.sh's default pan
-if [[ -n "$BEAKER2" ]]; then
+if [[ -n "$BEAKER2" && -z "$MOVE" ]]; then
   # beaker2 is planned, and poured into, where it was perceived. It only has to
   # stand on the pan -- the balance weighs the pour -- which is square to the
   # robot base (SDL_SCALE_BODY_BEARING_DEG=180), so the pan's edges run along x
@@ -422,10 +465,73 @@ $dirty" >&2
   [[ $TARGET == beaker2 ]] && envs+=("SDL_TARGET_VESSEL=beaker2")
   [[ -n "$plates" ]] && envs+=("SDL_TAG_PLATES=$plates")
   [[ $POSTURE_WARN == 1 ]] && envs+=("SDL_SCORE_POSTURE=warn")
+  if [[ $RISERS == 1 ]]; then
+    # Round two's supports (see --risers): computed here, from the positions the
+    # planner is given, so the simulator and the planner stand every beaker on
+    # the same box. The bar keeps record_transfer_real.sh's two-beaker defaults
+    # unless they are set.
+    riser_env="$(python3 - "$PAN" "$PLACE" "${BEAKER:-}" "${BEAKER2:-}" "${BEAKER3:-}" "$FROM" "$TO" "$OTHER" \
+        "${SDL_RISER_XY:-0.354,-0.295}" "${SDL_BEAKER_RISER_XY_M:-0.200}" "${SDL_BEAKER_RISER_Y_M:-0.070}" \
+        "${SDL_BEAKER_RISER_M:-0.072}" "${RISER_SIDE_M:-0.080}" "${FROM:-beaker1}" <<'PY'
+import sys
+pan, place, b1, b2, b3, n1, n2, n3, bar, bar_x, bar_y, h, side, picked_name = sys.argv[1:15]
+xy = lambda s: tuple(float(v) for v in s.split(","))
+R = 0.027                       # the beaker's radius (54 mm)
+PAN_HALF = 0.065                # 130 mm pan
+bar, bar_x, bar_y, h, side = xy(bar), float(bar_x), float(bar_y), float(h), float(side)
+def on(c, hx, hy, p):
+    return abs(p[0] - c[0]) <= hx - R and abs(p[1] - c[1]) <= hy - R
+def touches(c, hx, hy, p):
+    return abs(p[0] - c[0]) < hx + R and abs(p[1] - c[1]) < hy + R
+spots = [(n, xy(p)) for n, p in ((n1, b1), (n2, b2), (n3, b3)) if p]
+if place:
+    spots.append(("place", xy(place)))
+risers, notes = [], []
+for name, p in spots:
+    if on(xy(pan), PAN_HALF, PAN_HALF, p):
+        notes.append("%s on the pan" % name); continue
+    if on(bar, bar_x / 2, bar_y / 2, p):
+        notes.append("%s on the bar" % name); continue
+    if touches(bar, bar_x / 2, bar_y / 2, p):
+        sys.exit("%s at (%.3f, %.3f) straddles the bar's edge" % (name, p[0], p[1]))
+    risers.append((name, p))
+for i, (a, p) in enumerate(risers):
+    for b, q in risers[i + 1:]:
+        if abs(p[0] - q[0]) < side and abs(p[1] - q[1]) < side:
+            sys.exit("the risers under %s and %s would overlap (%.0f mm squares)" % (a, b, side * 1e3))
+    if abs(p[0] - bar[0]) < (side + bar_x) / 2 and abs(p[1] - bar[1]) < (side + bar_y) / 2:
+        sys.exit("the riser under %s would overlap the bar" % a)
+# The vessel the step picks up (the move's, or the pour's D) stands on "riser":
+# the bar, or its own riser when it is not on the bar.
+picked = dict(risers).get(picked_name)
+out = []
+if picked is not None:
+    out.append("SDL_RISER_XY=%.4f,%.4f" % picked)
+    out.append("SDL_BEAKER_RISER_XY_M=%.3f" % side)
+    out.append("SDL_BEAKER_RISER_Y_M=%.3f" % side)
+    boxes = ["riser_bar:%.4f,%.4f,%.3f,%.3f,%.3f" % (bar[0], bar[1], bar_x, bar_y, h)]
+else:
+    boxes = []
+boxes += ["riser_%s:%.4f,%.4f,%.3f,%.3f,%.3f" % (n, p[0], p[1], side, side, h)
+          for n, p in risers if n != picked_name]
+if boxes:
+    out.append("SDL_RISERS=" + ";".join(boxes))
+print("\n".join(out))
+print("# risers: %s; %s" % (", ".join("%s (%.3f, %.3f)" % (n, p[0], p[1]) for n, p in risers) or "none",
+                            "; ".join(notes) or "-"), file=sys.stderr)
+PY
+)" || die "the risers do not fit (see above)"
+    while read -r kv; do [[ -n "$kv" ]] && envs+=("$kv"); done <<< "$riser_env"
+  fi
+  [[ -n "$PLACE" ]] && envs+=("SDL_PLACE_XY=$PLACE")
+  [[ -n "$MATERIAL" || $GRASP_ONLY == 1 ]] && envs+=("SDL_SCORE_MIN_TILT=0")
   for k in SDL_TABLE_Z_M SDL_BEAKER_RISER_M SDL_BEAKER_RISER_XY_M SDL_BEAKER_RISER_Y_M SDL_RISER_XY \
-           SDL_SCALE_TOP_M SDL_SCALE_BODY_BEARING_DEG SDL_GRIPPER_FLANGE_M SDL_GRIPPER_FLANGE_RADIUS_M \
-           SDL_RACK_BOXES SDL_WRIST_CAMERA_MOUNT_DEG SDL_GRASP_BETA_MIN_DEG SDL_GRASP_BETA_MAX_DEG \
-           SDL_GRASP_H_FRAC PLAN_TIMEOUT CUDA_VISIBLE_DEVICES; do
+           SDL_RISERS SDL_SCALE_TOP_M SDL_SCALE_BODY_BEARING_DEG SDL_GRIPPER_FLANGE_M SDL_GRIPPER_FLANGE_RADIUS_M \
+           SDL_RACK_BOXES SDL_WRIST_CAMERA_MOUNT_DEG SDL_GRIPPER_YAW_DEG SDL_GRASP_BETA_MIN_DEG \
+           SDL_GRASP_BETA_MAX_DEG SDL_GRASP_H_FRAC SDL_GRASP_STANDOFF_M PLAN_TIMEOUT CUDA_VISIBLE_DEVICES; do
+    # set above (the risers of --risers/--move) wins over the caller's value
+    set_here=0; for e in "${envs[@]}"; do [[ $e == "$k="* ]] && set_here=1; done
+    [[ $set_here == 1 ]] && continue
     [[ -n "${!k:-}" ]] && envs+=("$k=${!k}")
   done
   STAMP="$(date +%Y%m%d-%H%M%S)"
@@ -443,7 +549,8 @@ mkdir -p "$run" && cd "$root"
 env "${envs[@]}" setsid nohup bash -c '
   run=$1; shift
   scripts/real_cell/record_transfer_real.sh "$run" "$@" &&
-    python3 scripts/real_cell/score_real_trajectories.py "$run" --export ${SDL_SCORE_POSTURE:+--posture-$SDL_SCORE_POSTURE}
+    python3 scripts/real_cell/score_real_trajectories.py "$run" --export ${SDL_SCORE_POSTURE:+--posture-$SDL_SCORE_POSTURE} \
+      ${SDL_SCORE_MIN_TILT:+--min-tilt $SDL_SCORE_MIN_TILT}
   echo $? > "$run/EXIT"' _ "$run" "$@" > "$run/remote.log" 2>&1 < /dev/null &
 echo $! > "$run/PID"
 REMOTE
@@ -456,6 +563,7 @@ mkdir -p "$LOCAL"
 # reached the planner from one that did (SCENE_ENV.txt alone shows only the latter).
 [[ $MODE == new ]] && printf '%s\n' "${envs[@]}" "HOST=$HOST" "RECEIVER_RIM=$RECEIVER" "GRASP_MARKER=$GRASP_MARKER" \
   "POUR_FROM=${FROM:-beaker1}" "POUR_TO=${TO:-beaker2}" "OBSTACLE=$OTHER" \
+  ${MOVE:+"MOVE=$MOVE"} ${PLACE:+"PLACE=$PLACE"} \
   ${ASSUMED_LINES:+"ASSUMED=1"} > "$LOCAL/REQUEST.env"
 
 # --- follow it to the end ------------------------------------------------------
@@ -522,11 +630,19 @@ for meta_path in sorted(glob.glob(os.path.join(run, "deliver", "*.meta.json"))):
         print("REFUSED %s: %s" % (os.path.basename(base), "; ".join(bad)), file=sys.stderr)
         continue
     lines = ["# The cell layout %s.csv assumes, from its meta (run %s)."
-             % (os.path.basename(base), os.path.basename(run)),
-             "# beaker and %s are the positions sent to the planner; the rest are copied" % target,
-             "# from the meta. The replay senses nothing: the beaker must stand ON its",
-             "# riser, and the %s at the centre of the balance pan, exactly here." % target,
-             "layout:"]
+             % (os.path.basename(base), os.path.basename(run))]
+    if asked.get("MOVE"):
+        lines += ["# A move (place_real): beaker is %s, picked off its riser and set down at"
+                  % asked["MOVE"],
+                  "# (%s); beaker2 and beaker3 stay where they stand. The positions sent to the"
+                  % asked.get("PLACE", "?"),
+                  "# planner are used; the rest are copied from the meta. The replay senses",
+                  "# nothing: every beaker and riser must stand exactly here."]
+    else:
+        lines += ["# beaker and %s are the positions sent to the planner; the rest are copied" % target,
+                  "# from the meta. The replay senses nothing: the beaker must stand ON its",
+                  "# riser, and the %s at the centre of the balance pan, exactly here." % target]
+    lines.append("layout:")
     for name in sorted(lay):
         x, y = lay[name]["xy"]
         if name in want:
@@ -573,11 +689,14 @@ if grep -q '^ASSUMED=1$' "$LOCAL/REQUEST.env" 2>/dev/null; then
   [[ $REPLAY == 0 ]] || die "--replay of a run planned on assumed positions; nothing moved"
 fi
 echo "the physical objects must stand here (base_link, m):"
-awk '/^  [a-z]/ { keep = /^  (beaker|beaker2|beaker3|riser|flask|scale|tag_beaker|tag_beaker2|tag_beaker3|rack_[a-z0-9_]+):/ } keep' "$CELL"
+awk '/^  [a-z]/ { keep = /^  (beaker|beaker2|beaker3|riser|riser_[a-z0-9_]+|flask|scale|tag_beaker|tag_beaker2|tag_beaker3|rack_[a-z0-9_]+):/ } keep' "$CELL"
 pf="$(sed -n 's/^POUR_FROM=//p' "$LOCAL/REQUEST.env" 2>/dev/null)"
 pt="$(sed -n 's/^POUR_TO=//p' "$LOCAL/REQUEST.env" 2>/dev/null)"
 po="$(sed -n 's/^OBSTACLE=//p' "$LOCAL/REQUEST.env" 2>/dev/null)"
-if [[ -n "$po" ]]; then
+pm="$(sed -n 's/^MOVE=//p' "$LOCAL/REQUEST.env" 2>/dev/null)"
+if [[ -n "$pm" ]]; then
+  echo "(planner names: beaker = $pf, moved to ($(sed -n 's/^PLACE=//p' "$LOCAL/REQUEST.env")); beaker2 = $pt, beaker3 = $po)"
+elif [[ -n "$po" ]]; then
   echo "(planner names: beaker = $pf, beaker2 = $pt, beaker3 = $po)"
   echo "the pour reads the held vessel from held_beaker: relay $pf there before the replay:"
   echo "  ros2 run sdl_cell_tasks held_vessel_relay --ros-args -p source:=$pf"
@@ -613,6 +732,8 @@ if [[ -n "$MATERIAL" ]]; then
           --receiver "$RECEIVER" --grasp-marker "$GRASP_MARKER" --put-back "$PUT_BACK")
   [[ -n "$POUR_TIMEOUT" ]] && check+=(--pour-timeout "$POUR_TIMEOUT")
   echo "pour: $GRAMS g of $MATERIAL by weight, handed to the pouring controller, into the rim at ($RECEIVER)"
+elif [[ -n "$MOVE" ]]; then
+  echo "move: replayed as recorded -- pick $MOVE, carry, set it down at ($PLACE)"
 else
   echo "pour: replayed as recorded (no --material), nothing is weighed"
 fi

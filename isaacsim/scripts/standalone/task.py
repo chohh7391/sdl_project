@@ -115,6 +115,18 @@ def _EXTRAS_SRC():
     return obstacle_beakers(), rack_boxes()
 
 
+def _RISERS_SRC():
+    """Round two's other risers, {name: (xy, (dx, dy, h))} (envs.constants.extra_risers)."""
+    import sys as _sys, os as _os
+    _src = _os.path.abspath(_os.path.join(
+        _os.path.dirname(_os.path.abspath(__file__)),
+        "..", "..", "..", "TAMP", "tamp", "src"))
+    if _src not in _sys.path:
+        _sys.path.insert(0, _src)
+    from envs.constants import extra_risers, SCALE_PAN_XY_M
+    return extra_risers(), SCALE_PAN_XY_M
+
+
 def _FOOTPRINT_SRC(name):
     """Vessel dims for the class-body footprint table (see Task._vessel_dims)."""
     import sys as _sys, os as _os
@@ -389,6 +401,7 @@ class Task(ABC, BaseTask):
         # present only when SDL_LAYOUT_XY places it, which it then always does --
         # this placeholder never survives _apply_measured_layout.
         self.obstacle_beakers, self.rack_boxes = _EXTRAS_SRC()
+        self.extra_risers, self._pan_side = _RISERS_SRC()
         for name in self.obstacle_beakers:
             self.default_positions[name] = np.array([0.0, 0.0, _FOOTPRINT_SRC(name)[2] / 2.0])
             self.default_orientations[name] = np.array([1.0, 0.0, 0.0, 0.0])
@@ -522,20 +535,60 @@ class Task(ABC, BaseTask):
               "(on the bench it would be %.4f)"
               % (dims, rx, ry, " (fixed)" if fixed is not None else "", p[0], p[1],
                  dz + dims[2] + beaker_h / 2.0, dz + beaker_h / 2.0))
-        # An obstacle beaker stands on the bar when perception put it within the
-        # bar's footprint, else on the bench. Half on is neither, and refused.
-        for name in getattr(self, "obstacle_beakers", ()):
+
+    def _supports(self):
+        """Everything a vessel other than "beaker" can stand on, highest first in
+        no particular need: [(name, centre_xy, half_xy, yaw, top_z)].
+
+        The balance pan (when the scene has the balance), the riser under
+        "beaker", and round two's other risers (SDL_RISERS). Each is checked by
+        footprint; the bench is what is left.
+        """
+        dz = float(getattr(self, "_bench_dz", 0.0))
+        out = []
+        if getattr(self, "_scale_pose", None) is not None and getattr(self, "_pan_xy", None):
+            q = self._scale_pose["orientation"]
+            yaw = 2.0 * math.atan2(float(q[3]), float(q[0]))
+            half = self._pan_side / 2.0
+            out.append(("the scale pan", self._pan_xy, (half, half), yaw,
+                        dz + float(self._scale_pose["dims"][2])))
+        if getattr(self, "_riser_pose", None) is not None:
+            p, d = self._riser_pose["position"], self._riser_pose["dims"]
+            out.append(("riser", (p[0], p[1]), (d[0] / 2.0, d[1] / 2.0), 0.0, dz + d[2]))
+        for name, (xy, (dx, dy, h)) in sorted(getattr(self, "extra_risers", {}).items()):
+            out.append((name, tuple(xy), (dx / 2.0, dy / 2.0), 0.0, dz + h))
+        return out
+
+    def _stand_vessels(self):
+        """Stand beaker2 and the obstacle beakers on whatever is under them.
+
+        Runs after the measured layout and _apply_beaker_riser. A vessel whose
+        footprint lies wholly on a support stands on its top; one that overlaps a
+        support's edge is refused (planned standing on air otherwise); anything
+        else stands on the bench. In the transfer, beaker2 is perceived on the pan
+        and comes out exactly where _apply_scale_rig put it; in the place step it
+        may stand on D's box or a riser while the pan is still empty.
+        """
+        dz = float(getattr(self, "_bench_dz", 0.0))
+        names = list(getattr(self, "obstacle_beakers", ()))
+        if getattr(self, "target_vessel", "flask") == "beaker2":
+            names.insert(0, "beaker2")
+        supports = self._supports()
+        for name in names:
             q = self.default_positions[name]
             h = float(_FOOTPRINT_SRC(name)[2])
             r = float(_FOOTPRINT_SRC(name)[0]) / 2.0
-            ox, oy = abs(q[0] - rx), abs(q[1] - ry)
-            if ox <= dims[0] / 2.0 - r and oy <= dims[1] / 2.0 - r:
-                z, where = dz + dims[2] + h / 2.0, "on the riser"
-            elif ox >= dims[0] / 2.0 + r or oy >= dims[1] / 2.0 + r:
-                z, where = dz + h / 2.0, "on the bench"
-            else:
-                raise ValueError("%s at (%.4f, %.4f) straddles the edge of the riser at (%.4f, %.4f)"
-                                 % (name, q[0], q[1], rx, ry))
+            z, where = dz + h / 2.0, "on the bench"
+            for sname, (cx, cy), (hx, hy), yaw, top in supports:
+                c, s_ = math.cos(-yaw), math.sin(-yaw)
+                lx = c * (q[0] - cx) - s_ * (q[1] - cy)
+                ly = s_ * (q[0] - cx) + c * (q[1] - cy)
+                if abs(lx) <= hx - r and abs(ly) <= hy - r:
+                    z, where = top + h / 2.0, "on %s" % sname
+                    break
+                if abs(lx) < hx + r and abs(ly) < hy + r:
+                    raise ValueError("%s at (%.4f, %.4f) straddles the edge of %s at (%.4f, %.4f)"
+                                     % (name, q[0], q[1], sname, cx, cy))
             self.default_positions[name] = np.array([q[0], q[1], z])
             print("[Task] %s %s at (%.4f, %.4f), z=%.4f" % (name, where, q[0], q[1], z))
 
@@ -619,6 +672,9 @@ class Task(ABC, BaseTask):
         for name, (centre, dims) in sorted(getattr(self, "rack_boxes", {}).items()):
             print("[Task]   %-8s xy=(%.4f,%.4f) yaw=0.0deg dims=%s"
                   % (name, centre[0], centre[1], list(dims)))
+        for name, (xy, dims) in sorted(getattr(self, "extra_risers", {}).items()):
+            print("[Task]   %-8s xy=(%.4f,%.4f) yaw=0.0deg dims=%s"
+                  % (name, xy[0], xy[1], list(dims)))
 
     def _apply_scale_rig(self):
         """Stand the pour target on the real cell's electronic balance.
@@ -647,6 +703,7 @@ class Task(ABC, BaseTask):
             raise ValueError("SDL_SCALE_PAN_XY=%r needs exactly x,y" % spec)
 
         scale_dims, scale_pose_from_pan, top = _SCALE_SRC()
+        self._pan_xy = (pan[0], pan[1])
         dims = scale_dims()
         (cx, cy), yaw = scale_pose_from_pan(pan)
         half = yaw / 2.0
@@ -694,6 +751,7 @@ class Task(ABC, BaseTask):
         spec = os.environ.get("SDL_LAYOUT_XY", "").strip()
         if not spec:
             self._apply_beaker_riser()
+            self._stand_vessels()
             self._apply_tag_plates()
             self._print_effective_layout()
             return
@@ -725,6 +783,7 @@ class Task(ABC, BaseTask):
                   % (name, nums[0], nums[1], z,
                      " yaw=%.1fdeg" % nums[2] if len(nums) == 3 else ""))
         self._apply_beaker_riser()
+        self._stand_vessels()
         self._apply_tag_plates()
         self._print_effective_layout()
 
@@ -1373,6 +1432,15 @@ class Task(ABC, BaseTask):
                 dims=list(dims), color=(0.45, 0.45, 0.6),
             ))
             print("[Task] tool rack prim at /World/%s, %s" % (name, list(dims)))
+        dz_r = float(getattr(self, "_bench_dz", 0.0))
+        for name, (xy, (dx, dy, h)) in sorted(getattr(self, "extra_risers", {}).items()):
+            self.scene.add(create_box_static(
+                prim_path="/World/%s" % name, name=name,
+                position=np.array([xy[0], xy[1], dz_r + h / 2.0]),
+                orientation=np.array([1.0, 0.0, 0.0, 0.0]),
+                dims=[dx, dy, h], color=(0.35, 0.35, 0.35),
+            ))
+            print("[Task] riser prim at /World/%s, %s" % (name, [dx, dy, h]))
 
         # spawn gripper visual
         gripper_visual_asset_path = os.path.join(ASSET_PATH, "robot", "dcp_description", "usd", "gripper_visual")

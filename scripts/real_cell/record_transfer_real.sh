@@ -25,7 +25,13 @@
 # A third beaker, beaker3, joins as an OBSTACLE when SDL_LAYOUT_XY names it
 # (round two's beakers A, B, C; plan_remote.sh --from/--to): on the riser bar if
 # perception put it within the bar's footprint, else on the bench, with its tag
-# plate at SDL_TAG_PLATES' beaker3 bearing.
+# plate at SDL_TAG_PLATES' beaker3 bearing. Any beaker other than "beaker" stands
+# on whatever is under it: the pan, the riser, one of SDL_RISERS
+# ("riser_NAME:cx,cy,dx,dy,h;...", round two's other risers), or the bench.
+#
+# SDL_PLACE_XY=x,y records round two's rearrangement step instead (task
+# place_real, envs/place.py): "beaker" is picked off its riser and set down at x,y
+# on the pan or one of SDL_RISERS; nothing is poured (plan_remote.sh --move).
 #
 # SDL_TARGET_VESSEL=beaker2 records the two-beaker variant of the same cell: the
 # flask is replaced by a second beaker standing at the centre of the balance pan
@@ -151,6 +157,14 @@ case "$SDL_TARGET_VESSEL" in
   beaker2) TASK=transfer_real_beakers ;;
   *) echo "SDL_TARGET_VESSEL must be flask or beaker2, not $SDL_TARGET_VESSEL" >&2; exit 2 ;;
 esac
+# Round two's rearrangement step (envs/place.py): with SDL_PLACE_XY the run picks
+# "beaker" off its riser and sets it down there instead of pouring. The two-beaker
+# scene only: beaker2 and beaker3 are then obstacles, standing on what is under
+# them (the pan, or a riser of SDL_RISERS).
+if [[ -n "${SDL_PLACE_XY:-}" ]]; then
+  [[ $TASK == transfer_real_beakers ]] || { echo "SDL_PLACE_XY needs SDL_TARGET_VESSEL=beaker2" >&2; exit 2; }
+  TASK=place_real
+fi
 export TASK SDL_STATE_SOURCE=ground_truth PLAN_TIMEOUT="${PLAN_TIMEOUT:-300}"
 export LOGDIR="$OUT/logs" CSV="$OUT/transfer_real.csv"
 env | grep -E '^SDL_' | sort > "$OUT/SCENE_ENV.txt"

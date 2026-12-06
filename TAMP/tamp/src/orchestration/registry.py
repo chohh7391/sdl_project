@@ -32,18 +32,20 @@ class EnvironmentSpec:
         attrs = step_attrs or {}
         rearrange = rearrange_info or {}
 
-        if self.name == "transfer_real_beakers":
+        if self.name in ("transfer_real_beakers", "place_real"):
             # Round two's extras, when the run has them: the third beaker and its
-            # plate (an obstacle where perception put it) and the tool racks.
-            # Read from the same environment the simulator spawns them from, so
-            # the two cannot list different objects (set_tamp_env refuses an
-            # entity the simulator does not report).
+            # plate (an obstacle where perception put it), the tool racks and the
+            # other risers (SDL_RISERS). Read from the same environment the
+            # simulator spawns them from, so the two cannot list different
+            # objects (set_tamp_env refuses an entity the simulator does not
+            # report).
             import os
             named = {item.split(":", 1)[0].strip()
                      for item in os.environ.get("SDL_LAYOUT_XY", "").split(";") if ":" in item}
             extra = tuple(n for v in ("beaker3",) if v in named for n in (v, "tag_" + v))
-            extra += tuple(item.split(":", 1)[0].strip()
-                           for item in os.environ.get("SDL_RACK_BOXES", "").split(";") if ":" in item)
+            for key in ("SDL_RACK_BOXES", "SDL_RISERS"):
+                extra += tuple(item.split(":", 1)[0].strip()
+                               for item in os.environ.get(key, "").split(";") if ":" in item)
             if extra:
                 return replace(self, entities=self.entities + extra, statics=self.statics + extra)
             return self
@@ -143,6 +145,19 @@ _ENVIRONMENTS = {
         ("beaker", "beaker2"),
         ("table", "stirrer", "magnet", "scale", "riser", "tag_beaker", "tag_beaker2"),
         ("pour_region", "goal_region"),
+    ),
+    # Round two's rearrangement step (Access-2026-51865): pick ONE beaker and set
+    # it down at SDL_PLACE_XY, on the scale pan or a riser (envs/place.py). The
+    # vessel being moved is "beaker", on its own riser; the other two beakers
+    # stand where perception put them, as statics, with their plates, and the
+    # extras (third beaker, racks, SDL_RISERS) come in through resolve(). The
+    # simulator needs SDL_TARGET_VESSEL=beaker2 to spawn beaker2 and the plates.
+    "place_real": EnvironmentSpec(
+        "place_real",
+        ("beaker", "beaker2", "stirrer", "scale", "riser", "tag_beaker", "tag_beaker2"),
+        ("beaker",),
+        ("table", "stirrer", "scale", "riser", "beaker2", "tag_beaker", "tag_beaker2"),
+        ("goal_region",),
     ),
     "stir": EnvironmentSpec(
         "stir", ALL_ENTITIES, ("flask", "magnet"),

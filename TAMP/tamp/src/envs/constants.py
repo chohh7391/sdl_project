@@ -147,6 +147,52 @@ def rack_boxes():
         out[name] = (nums[:3], nums[3:])
     return out
 
+def extra_risers():
+    """{name: (centre_xy, dims_xyz)} of round two's other risers, from SDL_RISERS.
+
+    SDL_RISERS="riser_bar:cx,cy,dx,dy,h;riser_o:..." (base_link xy, m; h above
+    the bench): boxes a beaker can stand on besides "riser", the one under the
+    vessel the step picks up. Round two (Access-2026-51865) has D's box and an
+    80 x 80 mm riser under every other beaker that is not on the scale, because
+    the AG-95's level side grasp cannot reach a beaker on the bare bench. Each is
+    a static obstacle in the simulator and the planner, standing on the bench
+    (SDL_TABLE_Z_M), and a support: a beaker whose footprint lies on one stands
+    on its top. Unset, none.
+    """
+    out = {}
+    for item in _os.environ.get("SDL_RISERS", "").split(";"):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            name, vals = item.split(":", 1)
+            nums = [float(v) for v in vals.split(",")]
+        except ValueError:
+            raise ValueError("SDL_RISERS entry %r is not name:cx,cy,dx,dy,h" % item)
+        name = name.strip()
+        if not name.startswith("riser_") or len(nums) != 5 or min(nums[2:]) <= 0.0:
+            raise ValueError("SDL_RISERS entry %r: a riser_* name and cx,cy,dx,dy,h with dims > 0"
+                             % item)
+        out[name] = (nums[:2], nums[2:])
+    return out
+
+
+def place_xy():
+    """SDL_PLACE_XY="x,y": where the place_real step sets its vessel down, or None.
+
+    The support there -- the scale pan or one of SDL_RISERS -- is found from the
+    scene; the vessel's centre goes to this xy.
+    """
+    spec = _os.environ.get("SDL_PLACE_XY", "").strip()
+    if not spec:
+        return None
+    try:
+        x, y = (float(v) for v in spec.split(","))
+    except ValueError:
+        raise ValueError("SDL_PLACE_XY=%r is not x,y" % spec)
+    return x, y
+
+
 #: The vessels that can stand on the balance as the pour target.
 TARGET_VESSELS = ("flask", "beaker2")
 

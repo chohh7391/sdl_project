@@ -27,6 +27,10 @@ A recording is ACCEPTED only if all hold: EEF <= --max-eef deg, rim clearance >=
 author's call for the Magbot stack, whose 157 mm longer tool holds the beaker in
 postures the envelope's 15 mm adapter plans never reached, 2026-12-04; each such
 plan is then checked in RViz and replayed step by step).
+A place step (round two's rearrangement, SDL_PLACE_XY in SCENE_ENV.txt, task
+place_real) pours nothing: the lip and tilt checks do not apply, and "return"
+becomes "place": the beaker set down upright within the driver's tolerance of
+SDL_PLACE_XY.
 --export writes accepted ones as trajectory CSV + meta through export_trajectory.py
 and checks each meta names beaker, the pour target (flask, or beaker2 when
 SCENE_ENV.txt has SDL_TARGET_VESSEL=beaker2), scale and riser.
@@ -129,6 +133,141 @@ def scene_env(run_dir):
                 env[k] = v
     return env
 
+# --- where a moved beaker's tag plate ends up (place step) ---------------------
+# The tag mount's plate is fixed to the vessel (hardware/tag_mount): 88 mm square,
+# its centre 110 mm from the vessel's axis, level with the vessel's base. A place
+# step turns the vessel about z by however much the arm turns between closing and
+# opening, and the plate turns with it; the planner models the plate only where
+# it started. So the plate's final pose is computed here, and a plan is refused
+# when the plate would land on something or, on the balance pan, point the wrong
+# way (author's choice 2026-12-06: filter seeds by the plate, not constrain the
+# planner).
+PLATE_SIDE_M, PLATE_OFFSET_M = 0.088, 0.110
+BEAKER_R_M, PAN_HALF_M = 0.027, 0.065
+
+
+def _rect(centre, half, yaw):
+    import math
+    c, s_ = math.cos(yaw), math.sin(yaw)
+    return [np.array(centre[:2], float), np.array(half, float), np.array([[c, -s_], [s_, c]])]
+
+
+def _overlap(a, b):
+    """Separating-axis test for two oriented rectangles [centre, half, R]."""
+    d = b[0] - a[0]
+    for R in (a[2], b[2]):
+        for k in range(2):
+            ax = R[:, k]
+            ra = sum(a[1][i] * abs(ax @ a[2][:, i]) for i in range(2))
+            rb = sum(b[1][i] * abs(ax @ b[2][:, i]) for i in range(2))
+            if abs(ax @ d) > ra + rb:
+                return False
+    return True
+
+
+def _xy(spec):
+    return [float(v) for v in spec.split(",")]
+
+
+def plate_after_place(env, final_xy, dyaw_deg, plate_on_pan, plate_tol):
+    """(bearing_deg, centre_xy, problems) of the moved vessel's plate after a place.
+
+    `problems` is empty when the plate lands clear: off every other beaker, plate,
+    riser, rack and the balance body at its height, and -- on the pan -- within
+    plate_tol of plate_on_pan. Returns None when the run names no plate bearing.
+    """
+    import math
+    plates = {}
+    for item in (env.get("SDL_TAG_PLATES") or "").split(";"):
+        if ":" in item:
+            k, v = item.split(":", 1)
+            plates[k.strip()] = float(v)
+    if "beaker" not in plates:
+        return None
+    bearing = (plates["beaker"] + dyaw_deg + 180.0) % 360.0 - 180.0
+    b = math.radians(bearing)
+    centre = (final_xy[0] + PLATE_OFFSET_M * math.cos(b), final_xy[1] + PLATE_OFFSET_M * math.sin(b))
+    plate = _rect(centre, (PLATE_SIDE_M / 2, PLATE_SIDE_M / 2), b)
+    bench = float(env.get("SDL_TABLE_Z_M", "0") or 0)
+    h_riser = float(env.get("SDL_BEAKER_RISER_M", "0") or 0)
+    top = float(env.get("SDL_SCALE_TOP_M", "0.090") or 0.090)
+    pan = _xy(env["SDL_SCALE_PAN_XY"]) if env.get("SDL_SCALE_PAN_XY") else None
+    on_pan = pan is not None and abs(final_xy[0] - pan[0]) <= PAN_HALF_M and abs(final_xy[1] - pan[1]) <= PAN_HALF_M
+
+    # Supports: the balance body (up to the pan top), the riser the vessel left
+    # (still there), and every SDL_RISERS box. Each as (name, rect, top z).
+    boxes = []
+    if pan is not None:
+        braw = (env.get("SDL_SCALE_BODY_BEARING_DEG") or "").strip()
+        sb = math.radians(float(braw)) if braw else math.atan2(pan[1], pan[0])
+        u = (math.cos(sb), math.sin(sb))
+        boxes.append(("the balance body", _rect((pan[0] + 0.015 * u[0], pan[1] + 0.015 * u[1]),
+                                                 (0.125, 0.100), sb), bench + top))
+    if env.get("SDL_RISER_XY"):
+        rx = float(env.get("SDL_BEAKER_RISER_XY_M") or 0) or h_riser
+        ry = float(env.get("SDL_BEAKER_RISER_Y_M") or 0) or rx
+        boxes.append(("the riser it left", _rect(_xy(env["SDL_RISER_XY"]), (rx / 2, ry / 2), 0.0),
+                      bench + h_riser))
+    for item in (env.get("SDL_RISERS") or "").split(";"):
+        if ":" in item:
+            n, v = item.split(":", 1)
+            cx, cy, dx, dy, h = _xy(v)
+            boxes.append((n.strip(), _rect((cx, cy), (dx / 2, dy / 2), 0.0), bench + h))
+    for item in (env.get("SDL_RACK_BOXES") or "").split(";"):
+        if ":" in item:
+            n, v = item.split(":", 1)
+            cx, cy, cz, dx, dy, dz = _xy(v)
+            boxes.append((n.strip(), _rect((cx, cy), (dx / 2, dy / 2), 0.0), cz + dz / 2))
+
+    def support_top(xy):
+        best = bench
+        for _, rect, z in boxes:
+            if rect is boxes[0][1] and pan is not None and not (
+                    abs(xy[0] - pan[0]) <= PAN_HALF_M and abs(xy[1] - pan[1]) <= PAN_HALF_M):
+                continue          # the body carries a vessel only on its pan
+            local = rect[2].T @ (np.array(xy[:2]) - rect[0])
+            if abs(local[0]) <= rect[1][0] and abs(local[1]) <= rect[1][1]:
+                best = max(best, z)
+        return best
+
+    level = support_top(final_xy)     # the plate's height: the vessel's base
+    problems = []
+    for name, rect, z in boxes:
+        if on_pan and name == "the balance body":
+            continue                  # judged by the bearing window below
+        if z > level - 0.003 and _overlap(plate, rect):
+            problems.append("on %s" % name)
+    layout = {}
+    for item in (env.get("SDL_LAYOUT_XY") or "").split(";"):
+        if ":" in item:
+            k, v = item.split(":", 1)
+            layout[k.strip()] = _xy(v)[:2]
+    for other in ("beaker2", "beaker3"):
+        if other not in layout:
+            continue
+        o = layout[other]
+        if _overlap(plate, _rect(o, (BEAKER_R_M, BEAKER_R_M), 0.0)):
+            problems.append("under %s" % other)
+        if other in plates:
+            ob = math.radians(plates[other])
+            oc = (o[0] + PLATE_OFFSET_M * math.cos(ob), o[1] + PLATE_OFFSET_M * math.sin(ob))
+            if abs(support_top(o) - level) < 0.010 and _overlap(
+                    plate, _rect(oc, (PLATE_SIDE_M / 2, PLATE_SIDE_M / 2), ob)):
+                problems.append("on %s's plate" % other)
+    if on_pan:
+        off = abs((bearing - plate_on_pan + 180.0) % 360.0 - 180.0)
+        if off > plate_tol:
+            problems.append("on the pan at %+.0f deg, %.0f deg from %+.0f" % (bearing, off, plate_on_pan))
+    return bearing, centre, problems
+
+
+def held_yaw_change_deg(arm, cmds, close, opn):
+    """How far the arm turns the held vessel about z between closing and opening."""
+    import math
+    q = lambda t: np.asarray(min(cmds, key=lambda c: abs(c["t"] - t))["positions"], float)
+    D = arm.fk(q(opn))[:3, :3] @ arm.fk(q(close))[:3, :3].T
+    return math.degrees(math.atan2(D[1, 0], D[0, 0]))
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
@@ -148,15 +287,24 @@ def main():
     ap.add_argument("--no-posture", action="store_true", help="skip the held-posture check")
     ap.add_argument("--posture-warn", action="store_true",
                     help="report a held posture past the envelope, do not reject on it")
+    ap.add_argument("--plate-on-pan", type=float, default=-90.0,
+                    help="[deg] place step onto the balance pan: the bearing the moved beaker's tag "
+                         "plate has to end at (author 2026-12-06: sideways; -90 sees both side cameras)")
+    ap.add_argument("--plate-tol", type=float, default=30.0, help="[deg] how far off --plate-on-pan")
+    ap.add_argument("--no-plate", action="store_true", help="place step: skip the plate check")
     ap.add_argument("--export", action="store_true")
     a = ap.parse_args()
     envelope = None if a.no_posture else held_posture.load()
 
     env = scene_env(a.run_dir)
     target = env.get("SDL_TARGET_VESSEL", "flask") or "flask"
-    if a.max_lip is None:
-        a.max_lip = target_mouth_radius_mm(env, target) - LIP_MARGIN_MM
-    print("pour target %s: lip error must stay under %.1f mm" % (target, a.max_lip))
+    place = (env.get("SDL_PLACE_XY") or "").strip()
+    if place:
+        print("place step: beaker set down at (%s); no pour, so no lip or tilt check" % place)
+    else:
+        if a.max_lip is None:
+            a.max_lip = target_mouth_radius_mm(env, target) - LIP_MARGIN_MM
+        print("pour target %s: lip error must stay under %.1f mm" % (target, a.max_lip))
     bench = float(env.get("SDL_TABLE_Z_M", "0") or 0)
     riser = float(env.get("SDL_BEAKER_RISER_M", "0") or 0)
     base_z = bench + riser                       # the beaker's base, world z
@@ -227,25 +375,45 @@ def main():
         if rim < a.min_rim:
             why.append("rim")
         if not (returned and upright):
-            why.append("return")
-        if not lip < a.max_lip:
+            why.append("place" if place else "return")
+        if not place and not lip < a.max_lip:
             why.append("lip")
-        if tilt < a.min_tilt:
+        if not place and tilt < a.min_tilt:
             why.append("tilt")
+        plate_note = ""
+        if place and not a.no_plate:
+            try:
+                fxy = [float(v) for v in (r.get("final_xy") or "").split(";")]
+            except ValueError:
+                fxy = []
+            if len(fxy) != 2:
+                fxy = [float(v) for v in place.split(",")]
+            res = plate_after_place(env, fxy, held_yaw_change_deg(arm, cmds, close, opn),
+                                    a.plate_on_pan, a.plate_tol)
+            if res is not None:
+                bearing, pc, problems = res
+                plate_note = "plate %+.0f deg at (%.3f, %.3f)%s" % (
+                    bearing, pc[0], pc[1], (": " + ", ".join(problems)) if problems else "")
+                if problems:
+                    why.append("plate")
         past = "posture(%s)" % " ".join("%s+%.2f" % jv for jv in posture.items()) if posture else ""
         if past and not a.posture_warn:
             why.append(past)
-        print("%-5s %5.1f°  %6.1f°   %6.1f mm %6.1f mm %6s mm %-7s %6.1f  %5.1f°  %s"
+        print("%-5s %5.1f°  %6.1f°   %6.1f mm %6.1f mm %6s mm %-7s %6s  %6s  %s"
               % (seed, eef, eef_carry, grasp_h, rim, r.get("goal_err_mm", "?"),
-                 "yes" if upright else "no", lip, tilt,
-                 ("ACCEPT" + ("  past the envelope: " + past if past else "")) if not why
-                 else "reject: " + ",".join(why)))
+                 "yes" if upright else "no",
+                 "-" if place else "%.1f" % lip, "-" if place else "%.1f°" % tilt,
+                 (("ACCEPT" + ("  past the envelope: " + past if past else "")) if not why
+                  else "reject: " + ",".join(why)) + ("  | " + plate_note if plate_note else "")))
         if not why:
-            accepted.append((lip, seed, f, past))
+            # best first: the smallest lip error, or for a place the smallest
+            # distance from where the beaker was to go
+            key = lip if not place else float(r.get("goal_err_mm") or "inf")
+            accepted.append((key, seed, f, past))
 
     accepted.sort()
     print("\naccepted %d; best first: %s" % (len(accepted), ", ".join(
-        "seed %s (lip %.1f mm%s)" % (s, l, ", posture past" if past else "")
+        "seed %s (%s %.1f mm%s)" % (s, "place err" if place else "lip", l, ", posture past" if past else "")
         for l, s, _, past in accepted) or "none"))
     if any(past for *_, past in accepted):
         print("posture past the envelope accepted (--posture-warn): check each in RViz, replay step by step")

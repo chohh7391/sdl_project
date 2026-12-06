@@ -1250,22 +1250,25 @@ class TAMPServer(Node):
         for entity in entities:
             pose = await self._ground_truth_pose(entity)
             if pose is None:
+                if env_name in ("transfer_real_beakers", "place_real"):
+                    # An entity the simulator does not report keeps its ENTITIES
+                    # placeholder pose -- the world origin, or a riser's own
+                    # placeholder -- and the planner would plan against it there.
+                    # Earlier environments tolerate that silently and their
+                    # measured numbers were taken that way, so the refusal is
+                    # scoped to round two's. (It used to sit on the perceived
+                    # branch below, where a reported pose never reached it.)
+                    self.get_logger().error(
+                        "[state] the simulator reports no /World/%s; start it with "
+                        "SDL_TARGET_VESSEL=beaker2 and the same SDL_LAYOUT_XY / "
+                        "SDL_RACK_BOXES / SDL_RISERS for %s" % (entity, env_name))
+                    response.success = False
+                    return response
                 continue
             gt[entity] = pose
             if entity not in perceived:
                 entities_states["poses"][entity] = pose
                 sources[entity] = "ground_truth"
-            elif env_name == "transfer_real_beakers":
-                # An entity the simulator does not report keeps its ENTITIES
-                # placeholder pose -- the world origin -- and the planner would
-                # plan against a vessel standing in the robot's base. Earlier
-                # environments tolerate that silently and their measured numbers
-                # were taken that way, so the refusal is scoped to this one.
-                self.get_logger().error(
-                    "[state] the simulator reports no /World/%s; start it with "
-                    "SDL_TARGET_VESSEL=beaker2 for %s" % (entity, env_name))
-                response.success = False
-                return response
 
         # 2. The tagged vessels, from perception, with the recovery ladder.
         self._perception_report = {"state_source": state_source}

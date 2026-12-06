@@ -165,6 +165,22 @@ TASK_OUTCOMES = {
         "aux": None,
         "pour_target": "beaker2",
     },
+    # Round two's rearrangement step (envs/place.py): "beaker" -- whichever real
+    # beaker the step moves -- picked off its riser and set down at SDL_PLACE_XY,
+    # on the scale pan or another riser. Nothing is poured.
+    "place_real": {
+        "target": "beaker",
+        "goal_entity": None,
+        "goal_xy_env": "SDL_PLACE_XY",
+        # The same 15 mm as putting a vessel back after a pour: on a riser that
+        # leaves it supported, on the pan well inside BEAKER2_ON_PAN_M (38 mm).
+        "half_xy": (0.015, 0.015),
+        "require_pour": False,
+        "aux": None,
+        # No pour target: the second column records beaker2 where it stands.
+        "pour_target": None,
+        "xy_column": "beaker2",
+    },
     "move": {
         "target": "box",
         # move.py places the box on box_region, which is the goal tray's own
@@ -379,6 +395,14 @@ class TaskOrchestrator(Node):
         # The goal may ride on a randomized entity (Stir's stirrer), so read it
         # from the scene rather than assuming the nominal layout.
         goal_xy = spec.get("goal_xy")
+        if spec.get("goal_xy_env"):
+            raw = os.environ.get(spec["goal_xy_env"], "").strip()
+            try:
+                goal_xy = tuple(float(v) for v in raw.split(","))
+                assert len(goal_xy) == 2
+            except (ValueError, AssertionError):
+                row["failure_reason"] = row["failure_reason"] or f"no_{spec['goal_xy_env']}"
+                return
         if spec.get("goal_is_start"):
             start = getattr(self, "_target_start", None)
             if start is None:
@@ -533,7 +557,8 @@ class TaskOrchestrator(Node):
         row["beaker_xy"] = self._get_xy("beaker")
         self._target_start = self._get_pose(outcome_spec["target"]) if outcome_spec else None
         row["flask_xy"] = self._get_xy(
-            (outcome_spec or {}).get("pour_target") or "flask")
+            (outcome_spec or {}).get("pour_target")
+            or (outcome_spec or {}).get("xy_column") or "flask")
 
         # 3. set_tamp_env transfer
         spec = get_environment_spec(task)
