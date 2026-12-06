@@ -1,0 +1,62 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.1
+      Plane Cell Count: 20
+      Color: 160; 160; 164
+    - Class: rviz_default_plugins/RobotModel
+      Name: Robot now (faint)
+      Enabled: true
+      Alpha: 0.25
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+    - Class: moveit_rviz_plugin/Trajectory
+      Name: Planned path + wrist camera
+      Enabled: true
+      Robot Description: robot_description
+      Trajectory Topic: /sdl_preview/display_path
+      State Display Time: REALTIME
+      Loop Animation: true
+      Show Trail: false
+      Interrupt Display: false
+      Robot Alpha: 1
+      Show Robot Visual: true
+      Show Robot Collision: false
+      Color Enabled: false
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Cell (plan layout) + camera path
+      Enabled: true
+      Topic:
+        Value: /sdl_preview/scene
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+  Enabled: true
+  Global Options:
+    Fixed Frame: base_link
+    Background Color: 48; 48; 48
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Distance: 1.8
+      Focal Point:
+        X: 0.25
+        Y: -0.25
+        Z: 0.1
+      Pitch: 0.55
+      Yaw: 4.2
+Window Geometry:
+  Width: 1200
+  Height: 850
