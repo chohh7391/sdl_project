@@ -1,7 +1,21 @@
+# Isaac Sim's rare start hang (2026-12-10: ~1 launch in 110 stalls after rclpy.init() and before
+# Kit starts; the log stays empty and SIGTERM is ignored). The stage markers below go to stderr
+# unbuffered, so a hung log shows the last stage reached, and `kill -USR1 <pid>` prints every
+# thread's Python stack to stderr without stopping the process (run_trials.sh does both on a hang).
+import faulthandler, signal, sys
+faulthandler.register(signal.SIGUSR1, all_threads=True)
+
+
+def _boot(stage):
+    print(f"[Sim boot] {stage}", file=sys.stderr, flush=True)
+
+
+_boot("python up")
 import rclpy
 from rclpy.node import Node
 import numpy as np
 from isaacsim import SimulationApp
+_boot("isaacsim imported")
 
 from std_srvs.srv import SetBool
 from std_msgs.msg import Float32, Float32MultiArray, String
@@ -26,9 +40,14 @@ class Simulation(Node):
     
     def __init__(self):
         
+        _boot("creating the ROS node (Fast DDS participant)")
         super().__init__("sdl_isaacsim")
 
+        _boot("starting Kit (SimulationApp)")
         self.simulation_app = SimulationApp(CONFIG)
+        # stdout, not stderr: once Kit is up it logs Python's stderr as [Error], which run_trials.sh's
+        # early-exit message would then quote as the sim's first error.
+        print("[Sim boot] Kit up", flush=True)
 
         from isaacsim.core.api import World
         from isaacsim.core.utils import extensions, prims, viewports
@@ -1067,6 +1086,7 @@ class Simulation(Node):
 
 def main(args=None):
 
+    _boot("rclpy.init")
     rclpy.init(args=args)
     sim_node = None
     try:

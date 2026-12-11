@@ -95,6 +95,50 @@ wait_for() {
   return 1
 }
 
+# Wait for the sim's "Simulation Start", but give up early on Isaac Sim's start hang: the process
+# stalls after rclpy.init() and before Kit starts, ignoring SIGTERM (2026-12-10: 8 of 888 launches on
+# rci-pc, 1 on rcilab-3007; a normal start prints Kit's "Logging to file" within ~1 s and reaches
+# "Simulation Start" ~13 s after launch). So a sim whose Kit has not started after SIM_SILENT_TIMEOUT
+# s (default 45) has its stacks dumped (sim_hang_dump) and is torn down and retried, instead of
+# waiting SIM_READY_TIMEOUT. (simulation.py's "[Sim boot]" stage markers make the log non-empty, so
+# the test is Kit's line, not an empty log.)
+wait_sim() {
+  local log="$1" pid="${2:-}" waited=0
+  while (( waited < SIM_READY_TIMEOUT )); do
+    if grep -qE "Simulation Start" "$log" 2>/dev/null; then return 0; fi
+    # The sim gone before "Simulation Start" (2026-12-10: a layout it refused, "ROS2 Spin Exception: beaker2
+    # ... straddles the edge of the scale pan", then shut down at 7 s while this waited the full 360 s).
+    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+      echo "[sim] exited after ${waited}s without 'Simulation Start': $(grep -m1 -E 'Exception|Error' "$log" | cut -c1-200)"
+      return 1
+    fi
+    if (( waited >= ${SIM_SILENT_TIMEOUT:-45} )) && ! grep -q "Logging to file" "$log" 2>/dev/null; then
+      echo "[sim] Kit not started after ${waited}s: Isaac Sim's start hang (last stage: $(grep -a '\[Sim boot\]' "$log" | tail -1))"
+      [[ -n "$pid" ]] && sim_hang_dump "$log" "$pid"
+      return 1
+    fi
+    sleep 2; waited=$((waited + 2))
+  done
+  return 1
+}
+
+# What a hung sim waits on, kept beside its log (a retry truncates the log): every thread's Python
+# stack (simulation.py dumps it on SIGUSR1; run_isaacsim.sh execs python, so the setsid pid is the
+# sim itself), each thread's kernel wait channel, its open files, the shared memory, and the other
+# ROS processes on the host.
+sim_hang_dump() {
+  local log="$1" pid="$2" out="${1%.log}_hang_$(date +%H%M%S).txt"
+  kill -USR1 "$pid" 2>/dev/null; sleep 2
+  {
+    echo "== $(date -Is)  pid $pid  ROS_DOMAIN_ID=$ROS_DOMAIN_ID"; cat "$log"
+    echo "== threads"; ps -L -o tid,stat,wchan:32,pcpu,comm -p "$pid"
+    echo "== fds"; ls -l "/proc/$pid/fd"
+    echo "== /dev/shm"; ls -la --time-style=full-iso /dev/shm
+    echo "== processes"; ps -eo pid,pgid,etimes,stat,args | grep -E '[p]ython|[r]os2|[t]amp|[r]ecord|[t]rial' | cut -c1-220
+  } >"$out" 2>&1
+  echo "[sim] hang dump: $out"
+}
+
 # Kill a whole process group (setsid leader pid == pgid): TERM, then KILL.
 kill_group() {
   local pgid="$1"
@@ -150,7 +194,7 @@ for seed in "${SEEDS[@]}"; do
       setsid bash "$SIM_SH" --headless >"$SIM_LOG" 2>&1 &
     SIM_PGID=$!
     echo "[seed $seed] sim pgid=$SIM_PGID (try $sim_try/3); waiting for 'Simulation Start' (<= ${SIM_READY_TIMEOUT}s)"
-    if wait_for "$SIM_LOG" "Simulation Start" "$SIM_READY_TIMEOUT"; then
+    if wait_sim "$SIM_LOG" "$SIM_PGID"; then
       sim_ready=1
       break
     fi
