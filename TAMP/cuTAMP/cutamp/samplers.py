@@ -49,10 +49,137 @@ GRASP_STANDOFF_M = float(_os.environ.get("SDL_GRASP_STANDOFF_M", "0.0"))
 
 BETA_MIN = float(_os.environ.get("SDL_GRASP_BETA_MIN_DEG", "0.0")) * torch.pi / 180.0
 BETA_MAX = float(_os.environ.get("SDL_GRASP_BETA_MAX_DEG", "18.0")) * torch.pi / 180.0
+#: The hand turned 180 deg about its approach axis (SDL_SIDE_GRASP_FLIP): "" never (the sampler's
+#: own choice, below), "1" always, "both" half the samples. The jaws close the same either way;
+#: what changes is where j6 sits, and with it how far the pouring controller can tip the vessel
+#: from the handover. 2026-12-09: of 11 B -> C plans (all unflipped, j6 ~ -1.7 at the handover)
+#: 9 stopped at 45-84 deg (j6 at its lower limit or a singularity) and all 11 reached 100 deg with
+#: j6 + pi; on A -> B the flip helped 2 of 4 and cost the other 2. So "both", and the pour's
+#: reach decides (particle_initialization SDL_POUR_MIN_REACH_DEG).
+SIDE_GRASP_FLIP = _os.environ.get("SDL_SIDE_GRASP_FLIP", "").strip()
 
 Grasp4DOF = Place4DOF = Float[torch.Tensor, "n 4"]
 Grasp6DOF = Place6DOF = Float[torch.Tensor, "n 6"]
 
+#: Vessels picked from ABOVE although the planner grasps from the side (grasp_dof 6):
+#: SDL_TOP_GRASP="beaker" (comma list of planner names). Round two's rearrangement
+#: (author, 2026-12-07: "rearrange를 할 때에는 옆에서 잡지 않고, 위에서 잡아서 옮기는 걸로"):
+#: the moved beaker is picked from above, D's pour stays a side grasp. Unset = none.
+TOP_GRASP_VESSELS = frozenset(n.strip() for n in _os.environ.get("SDL_TOP_GRASP", "").split(",") if n.strip())
+#: How far below the vessel's top the top grasp's centre (the jaw line) sits [m]; the
+#: 4-DOF sampler's 2 cm.
+TOP_GRASP_DEPTH_M = float(_os.environ.get("SDL_TOP_GRASP_DEPTH_M", "0.02"))
+#: The jaws must close along a line at least this far from the vessel's spout axis
+#: [deg], so neither jaw lands on the spout (author, 2026-12-08: "gripper의 평행 방향이
+#: 뾰족한 부분이 존재하는 축 기준으로 15도 이내는 빼도록"). 0 = no check (the default).
+SPOUT_CLEAR_DEG = float(_os.environ.get("SDL_SPOUT_CLEAR_DEG", "0.0"))
+#: Where the spout is, as a bearing from the vessel axis relative to its tag plate's
+#: bearing (SDL_TAG_PLATES) [deg]. The author (2026-12-08): every beaker's spout is on
+#: its tag's -x. The plate lies along the tag's +y from the vessel (scripts/real_cell/
+#: measure_vessels.py), tag z is up, so tag +x = y x z is the plate bearing -90 deg and
+#: tag -x is +90 deg.
+SPOUT_FROM_PLATE_DEG = float(_os.environ.get("SDL_SPOUT_FROM_PLATE_DEG", "90.0"))
+#: The poured vessel's spout on the pour side: a side grasp of a vessel in
+#: POUR_SPOUT_VESSELS is kept only when its fingertips -- the side the real cell's
+#: pouring controller tips the vessel toward (pouring_controller.yaml
+#: liquid.tilt_about: fingertips) -- point within this many degrees of the spout
+#: bearing, measured at the grasp in plan view [deg]. The author (2026-12-09), after
+#: B -> C poured 55 deg off its spout: "beaker의 회전 고려하도록 해". The spout comes from
+#: the tag plate's measured bearing (spout_bearings). 0 / unset = no check.
+POUR_SPOUT_TOL_DEG = float(_os.environ.get("SDL_POUR_SPOUT_TOL_DEG", "") or 0.0)
+#: Which planner vessels are poured from: the transfer's source is "beaker".
+POUR_SPOUT_VESSELS = frozenset(
+    n.strip() for n in _os.environ.get("SDL_POUR_SPOUT_VESSELS", "beaker").split(",") if n.strip())
+
+#: Where a moved vessel's tag plate is to point once it is set down [deg, base frame], and
+#: how far off that it may end [deg]: round two's move puts B on the scale pan, where its
+#: tag has to face a side camera (cam_vis.py: -60 +- 105 is readable by one; the scorer's
+#: --plate-on-pan/--plate-tol). Unset = no constraint. Placements are drawn only where the
+#: plate, carried round with the vessel's yaw, ends inside the band.
+PLACE_PLATE_DEG = _os.environ.get("SDL_PLACE_PLATE_DEG", "").strip()
+PLACE_PLATE_TOL_DEG = float(_os.environ.get("SDL_PLACE_PLATE_TOL_DEG", "105"))
+
+#: Where the pour STARTS when the real cell's pouring controller pours (plan_remote
+#: --material) [m]: the held vessel's axis this far short of the target's axis, back
+#: along the way its fingertips point. The controller tips the vessel toward the
+#: FINGERTIPS (pouring_controller.yaml liquid.tilt_about) after aligning its lip just
+#: outside the receiver's near rim, so from there it only has to come down. The plan
+#: used to start with the lip over the middle of the mouth along the pour region's
+#: yaw, which the fingertips missed by 30-70 deg, so the controller slid the lip
+#: 25-38 mm in and 13-24 mm sideways first (author 2026-12-08: "xy를 맞추는 건 쉽지
+#: 않아?"). Turning the fingertips onto the region's yaw instead was tried and folds
+#: the arm: a 0.38 m tool pointed radially out at the stir spot puts the wrist 0.16 m
+#: from the base, and every approach failed IK (run 20261208-230814). So the yaw stays
+#: the planner's and the xy follows it. 0 / unset = off (envs/transfer.py reads it too).
+POUR_AXIS_OFFSET_M = float(_os.environ.get("SDL_POUR_AXIS_OFFSET_M", "") or 0.0)
+
+
+def plate_bearings() -> dict:
+    """{vessel: tag plate bearing [deg], base frame} from SDL_TAG_PLATES."""
+    out = {}
+    for item in _os.environ.get("SDL_TAG_PLATES", "").split(";"):
+        if ":" in item:
+            name, deg = item.split(":", 1)
+            out[name.strip()] = float(deg)
+    return out
+
+
+def plate_off_after_place_deg(place_yaw, start_yaw: float, plate_deg: float, target_deg: float):
+    """|bearing the plate ends at - target| [deg, 0..180] for placements of world yaw `place_yaw`
+    [rad] of a vessel now at world yaw `start_yaw` [rad] with its plate at `plate_deg`."""
+    end = plate_deg + torch.rad2deg(place_yaw - start_yaw)
+    return ((end - target_deg + 180.0) % 360.0 - 180.0).abs()
+
+
+def spout_bearings() -> dict:
+    """{vessel: spout bearing [deg], base frame} of every vessel SDL_TAG_PLATES names."""
+    return {name: deg + SPOUT_FROM_PLATE_DEG for name, deg in plate_bearings().items()}
+
+def jaw_spout_offset_deg(
+    world_from_grasp: Float[torch.Tensor, "n 4 4"], spout_deg: float
+) -> Float[torch.Tensor, "n"]:
+    """Angle [deg, 0..90] between each grasp's jaw line and the spout axis, in plan view.
+
+    The jaws close along the grasp frame's y (horizontal for a side grasp, see
+    `grasp_side_sampler`, and for a top grasp). A line has no direction, so the
+    angle is folded into 0..90: 0 = one jaw on the spout, 90 = the jaws either side of it.
+    """
+    jaw = world_from_grasp[..., :3, 1]
+    bearing = torch.rad2deg(torch.atan2(jaw[..., 1], jaw[..., 0]))
+    return ((bearing - spout_deg + 90.0) % 180.0 - 90.0).abs()
+
+def fingertip_spout_offset_deg(
+    world_from_ee: Float[torch.Tensor, "n 4 4"], spout_deg: float
+) -> Float[torch.Tensor, "n"]:
+    """Angle [deg, 0..180] between each grasp's fingertip heading and the spout bearing, plan view.
+
+    The fingertips point along the end-effector's approach axis (its z, from the
+    wrist toward the jaws' tips -- the axis scripts/real_cell/preview_plan.py
+    reads as "the fingertips at the grasp"), and the pouring controller tips the
+    vessel toward them, so the lip that goes down is the one on that heading.
+    0 = the spout is that lip.
+    """
+    z = world_from_ee[..., :3, 2]
+    bearing = torch.rad2deg(torch.atan2(z[..., 1], z[..., 0]))
+    return ((bearing - spout_deg + 180.0) % 360.0 - 180.0).abs()
+
+
+def grasp_top_sampler(num_samples: int, obj: Obstacle) -> Grasp6DOF:
+    """Top grasps of an upright vessel as 6-DOF grasps, for a planner otherwise on side grasps.
+
+    The grasp frame is the 4-DOF convention's (`grasp_4dof_sampler`): on the vessel axis,
+    TOP_GRASP_DEPTH_M below its top, +z up (the gripper above the vessel) and turned by a
+    yaw about it -- i.e. rpy (0, 0, yaw). The yaw is drawn continuously: the vessel is
+    round, and the four box faces of `sample_yaw(num_faces=4)` left only 1-3 reachable
+    grasps (see `grasp_side_sampler`).
+    """
+    if not isinstance(obj, Cuboid):
+        raise ValueError(f"Top grasps expect a Cuboid vessel, got {type(obj)} for {obj.name!r}")
+    device = obj.tensor_args.device
+    grasps = torch.zeros(num_samples, 6, device=device)
+    grasps[:, 2] = float(obj.dims[2]) / 2.0 - TOP_GRASP_DEPTH_M
+    grasps[:, 5] = (torch.rand(num_samples, device=device) * 2.0 - 1.0) * torch.pi
+    return grasps
 
 def sample_yaw(num_samples: int, num_faces: Optional[int], device: torch.device):
     """Sample yaws. Continuous if num_faces is None, otherwise discrete."""
@@ -66,7 +193,6 @@ def sample_yaw(num_samples: int, num_faces: Optional[int], device: torch.device)
         yaw_idxs = torch.randint(0, num_faces, (num_samples,), device=device)
         yaw = yaw_choices[yaw_idxs]
     return yaw
-
 
 def sample_stick_grasps(num_samples: int, stick: MultiSphere) -> Grasp4DOF:
     """Sample 4-DOF grasps for a stick."""
@@ -87,7 +213,6 @@ def sample_stick_grasps(num_samples: int, stick: MultiSphere) -> Grasp4DOF:
     grasp_4dof[:, 0] = sampled_x
     grasp_4dof[:, 3] = yaw
     return grasp_4dof
-
 
 def grasp_4dof_sampler(
     num_samples: int, obj: Obstacle, obj_spheres: Float[torch.Tensor, "n 4"], num_faces: Optional[int] = None
@@ -122,7 +247,6 @@ def grasp_4dof_sampler(
     # Form full 4-DOF grasp
     grasp_4dof = torch.cat([translation, yaw.unsqueeze(-1)], dim=1)
     return grasp_4dof
-
 
 def grasp_side_sampler(
     num_samples: int,
@@ -166,7 +290,8 @@ def grasp_side_sampler(
     beta=0 but 69.2% at beta=30 deg (81.6-82.1% for the grasp alone), which is
     why the band used to be 10-35 deg; it is now 0-18 deg, the paper's range
     (see BETA_MIN above). A 180 deg wrist flip was measured too and did not
-    help, so it is deliberately not sampled.
+    help that, so it is not sampled unless SDL_SIDE_GRASP_FLIP asks (it does
+    decide how far a pour can tip: see SIDE_GRASP_FLIP).
 
     Tool frame of a sample: ``+z`` is the approach axis, radially outward and
     tilted up by ``beta`` (so the gripper body ends up outside and above the
@@ -192,6 +317,11 @@ def grasp_side_sampler(
     tool_z = cos_beta.unsqueeze(1) * radial + sin_beta.unsqueeze(1) * up  # approach axis, tilted up by beta
     tool_z = tool_z / tool_z.norm(dim=1, keepdim=True)
     tool_x = torch.cross(tool_y, tool_z, dim=1)                          # completes a right-handed frame
+    if SIDE_GRASP_FLIP in ("1", "both"):
+        flip = (torch.ones(num_samples, dtype=torch.bool, device=device) if SIDE_GRASP_FLIP == "1"
+                else torch.rand(num_samples, device=device) < 0.5)
+        turn = torch.where(flip, -1.0, 1.0).unsqueeze(1)
+        tool_x, tool_y = tool_x * turn, tool_y * turn                     # 180 deg about tool z
     rotmat = torch.stack([tool_x, tool_y, tool_z], dim=2)
     rpy = roma.rotmat_to_euler("XYZ", rotmat)
 
@@ -202,7 +332,8 @@ def grasp_side_sampler(
     g_a = gripper_spheres[:, 0].unsqueeze(0)
     g_c = gripper_spheres[:, 2].unsqueeze(0)
     g_r = gripper_spheres[:, 3].unsqueeze(0)
-    offset = -g_a * cos_beta.unsqueeze(1) + g_c * sin_beta.unsqueeze(1)   # [num_samples, n_spheres]
+    # (tool_x's z is -cos(beta) unflipped, +cos(beta) flipped; tool_z's is sin(beta))
+    offset = g_a * tool_x[:, 2:3] + g_c * tool_z[:, 2:3]                 # [num_samples, n_spheres]
     above = (offset + g_r).max(dim=1).values
     below = (g_r - offset).max(dim=1).values
     margin = 0.005
@@ -233,7 +364,6 @@ def grasp_side_sampler(
     # the axis, and the pinch height h is unchanged.
     translation = torch.stack([GRASP_STANDOFF_M * cos_phi, GRASP_STANDOFF_M * sin_phi, h], dim=1)
     return torch.cat([translation, rpy], dim=1)
-
 
 def _grasp_6dof_sampler_for_multisphere(num_samples: int, obj: MultiSphere) -> Grasp6DOF:
     """
@@ -273,7 +403,6 @@ def _grasp_6dof_sampler_for_multisphere(num_samples: int, obj: MultiSphere) -> G
 
     grasp_6dof = torch.cat([translation, rpy], dim=1)
     return grasp_6dof
-
 
 def grasp_6dof_sampler(num_samples: int, obj: Obstacle, num_faces: Optional[int] = None) -> Grasp6DOF:
     """
@@ -324,7 +453,6 @@ def grasp_6dof_sampler(num_samples: int, obj: Obstacle, num_faces: Optional[int]
     # Form 6-DOF grasps
     grasp_6dof = torch.cat([translation, rpy], dim=1)
     return grasp_6dof
-
 
 def place_4dof_sampler(
     num_samples: int, obj: Obstacle, obj_spheres: Float[torch.Tensor, "n 4"], surface: Obstacle

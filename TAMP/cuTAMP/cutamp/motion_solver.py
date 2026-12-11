@@ -299,6 +299,74 @@ def _make_lip_pivot_pour_path(world, start_js, obj, surface, world_from_obj, ik_
     return torch.stack(path)
 
 
+#: The real cell's beakers each stand on a tag mount glued under them, its 88 mm plate
+#: beside the base (tamp envs/constants.py TAG_PLATE_*; the static obstacle
+#: "tag_<vessel>"). The plate goes wherever the beaker goes, so while a beaker is held
+#: its plate's spheres ride with it and the static copy is off, and once it is set
+#: down the static plate is moved to where the beaker now stands. The author
+#: (2026-12-09), after the arm went home through B's plate and turned B 57 deg: "tag가
+#: 계속 부딪히네". The spheres sit ON the plate (the plate's top + r), so lifting the
+#: beaker lifts them off the surface under the plate rather than starting in it.
+PLATE_SPHERE_R_M = 0.008  # 7 x 7 = 49 spheres on the 88 mm plate: tamp_world PLATE_ATTACH_SLOTS 64
+#: ...held PLATE_SPHERE_LIFT_M over the plate's top: the plate lies level with the beaker's base,
+#: so spheres resting on it touch the surface the beaker stands on (the pan's balance block),
+#: and cuRobo refused the lift off it as INVALID_START_STATE_WORLD_COLLISION (12-09 15:3x).
+PLATE_SPHERE_LIFT_M = 0.004
+#: A Pick's approach from the previous pose to the pre-grasp, retried this long [s] with graph
+#: search when the usual 0.5 s plan fails.
+APPROACH_RETRY_TIMEOUT_S = float(_os.environ.get("SDL_APPROACH_RETRY_TIMEOUT_S", "4.0"))
+#: The return home must be planned on the real cell (SDL_REQUIRE_GO_HOME=1,
+#: scripts/real_cell/plan_remote.sh): a plan without it ends beside the vessel it
+#: set down, and the executor's own way home does not know the vessels (12-09: the
+#: replay's MoveIt home knocked B off its spot after GO_HOME_FALLBACK on 5 of 8
+#: B -> C seeds). Unset keeps the fallback (the simulator's batches).
+REQUIRE_GO_HOME = _os.environ.get("SDL_REQUIRE_GO_HOME", "") == "1"
+#: How high to lift the hand straight up before the joint-space way home, when
+#: the direct one fails [m], tried in order.
+GO_HOME_LIFTS_M = (0.10, 0.20)
+
+
+def _plate_of(motion_gen: MotionGen, obj: str):
+    """(name, obj_from_plate 4x4, dims) of `obj`'s tag plate as the world now has it, or None."""
+    name = "tag_" + obj
+    try:
+        plate = motion_gen.world_model.get_obstacle(name)
+        vessel = motion_gen.world_model.get_obstacle(obj)
+    except Exception:  # noqa: BLE001 -- no such obstacle in this world
+        return None
+    if plate is None or vessel is None:
+        return None
+    ta = motion_gen.tensor_args
+    world_from_vessel = Pose.from_list(list(vessel.pose), ta).get_matrix()[0]
+    world_from_plate = Pose.from_list(list(plate.pose), ta).get_matrix()[0]
+    return name, torch.inverse(world_from_vessel) @ world_from_plate, [float(d) for d in plate.dims]
+
+
+def _plate_spheres(obj_from_plate, dims, r: float = PLATE_SPHERE_R_M):
+    """[n, 4] spheres (x, y, z, r) in the vessel's frame covering the plate's top face."""
+    nx = max(2, int(math.ceil(dims[0] / (2.0 * r))) + 1)
+    ny = max(2, int(math.ceil(dims[1] / (2.0 * r))) + 1)
+    dev = obj_from_plate.device
+    xs = torch.linspace(-dims[0] / 2.0 + r, dims[0] / 2.0 - r, nx, device=dev)
+    ys = torch.linspace(-dims[1] / 2.0 + r, dims[1] / 2.0 - r, ny, device=dev)
+    gx, gy = torch.meshgrid(xs, ys, indexing="ij")
+    pts = torch.stack([gx.flatten(), gy.flatten(),
+                       torch.full_like(gx.flatten(), dims[2] / 2.0 + r + PLATE_SPHERE_LIFT_M),
+                       torch.ones_like(gx.flatten())], dim=1)
+    pts = (obj_from_plate @ pts.T).T[:, :3]
+    return torch.cat([pts, torch.full_like(pts[:, :1], r)], dim=1)
+
+
+def _move_plate_with(motion_gen: MotionGen, plate, world_from_obj) -> None:
+    """Stand the static plate where the vessel now is, and switch it back on."""
+    if plate is None:
+        return
+    name, obj_from_plate, _ = plate
+    motion_gen.world_collision.update_obstacle_pose(
+        name, Pose.from_matrix(world_from_obj @ obj_from_plate), update_cpu_reference=True)
+    motion_gen.world_coll_checker.enable_obstacle(enable=True, name=name)
+
+
 def _plan_end_js(result, start_js: JointState) -> JointState:
     """Joint state at the end of a successful ``plan_single`` result.
 
@@ -385,6 +453,8 @@ def solve_curobo(
     # is planned, so that one object is exempt for that segment (same reason as the
     # Pick approach->grasp segment above).
     last_released_obj = None
+    # {vessel: (plate name, obj_from_plate, dims)} of the held vessels' tag plates.
+    held_plates = {}
 
     # FIX A: transport hold metric (built once) + running max carried-vessel tilt
     upright_hold_metric = _make_upright_hold_metric(world.device) if ENFORCE_UPRIGHT_TRANSPORT else None
@@ -450,6 +520,18 @@ def solve_curobo(
 
                 world_from_approach = world_from_ee @ approach_offset
                 approach_result = motion_gen.plan_single(retract_js, Pose.from_matrix(world_from_approach), plan_config)
+                if not approach_result.success:
+                    # Once more with time for graph search: the hand turned over for a deep pour
+                    # (SDL_SIDE_GRASP_FLIP) swings its camera side under the wrist on the way down
+                    # to the pan, and every 0.5 s plan of it failed (status None, 2026-12-09).
+                    first_status = approach_result.status
+                    approach_result = motion_gen.plan_single(
+                        retract_js, Pose.from_matrix(world_from_approach), MotionGenPlanConfig(
+                            timeout=APPROACH_RETRY_TIMEOUT_S, enable_graph=True, enable_finetune_trajopt=False,
+                            time_dilation_factor=config.time_dilation_factor))
+                    _log.info("Approach for %s: the 0.5 s plan failed (%s); with %.0f s and graph search: %s",
+                              ground_op.name, first_status, APPROACH_RETRY_TIMEOUT_S,
+                              "planned" if approach_result.success else approach_result.status)
                 if not approach_result.success:
                     _log.error(
                         "Approach plan failed for %s (status=%s). The state it plans FROM "
@@ -518,9 +600,15 @@ def solve_curobo(
             # Temporarily monkey patch get_bounding_spheres to return the spheres we sampled
             obstacle = motion_gen.world_model.get_obstacle(obj)
             obstacle.old_get_bounding_spheres = obstacle.get_bounding_spheres
+            # The vessel's tag plate goes with it (PLATE_SPHERE_R_M above).
+            held_plate = _plate_of(motion_gen, obj)
+            plate_spheres = (_plate_spheres(held_plate[1], held_plate[2])
+                             if held_plate is not None else None)
 
             def get_bounding_spheres(self, *args, **kwargs) -> List[Sphere]:
                 spheres = world.get_collision_spheres(obj)
+                if plate_spheres is not None:
+                    spheres = torch.cat([spheres, plate_spheres.to(spheres.device, spheres.dtype)], dim=0)
                 pts = spheres[:, :3].cpu().numpy()
                 n_radius = spheres[:, 3].cpu().numpy()
 
@@ -559,6 +647,12 @@ def solve_curobo(
 
             obstacle.get_bounding_spheres = obstacle.old_get_bounding_spheres
             del obstacle.old_get_bounding_spheres
+            if held_plate is not None:
+                # Its static copy stays behind otherwise, where the vessel stood.
+                motion_gen.world_coll_checker.enable_obstacle(enable=False, name=held_plate[0])
+                held_plates[obj] = held_plate
+                _log.info("%s's tag plate (%s) rides with it: %d spheres of %.0f mm",
+                          obj, held_plate[0], len(plate_spheres), PLATE_SPHERE_R_M * 1e3)
 
             # Close the gripper in the visualization
             if config.robot == "ur5":
@@ -614,6 +708,18 @@ def solve_curobo(
                 world_from_ee = world_from_grasp @ world.tool_from_ee
                 world_from_approach = world_from_ee @ approach_offset
                 approach_result = motion_gen.plan_single(retract_js, Pose.from_matrix(world_from_approach), plan_config)
+                if not approach_result.success:
+                    # Once more with time for graph search: the hand turned over for a deep pour
+                    # (SDL_SIDE_GRASP_FLIP) swings its camera side under the wrist on the way down
+                    # to the pan, and every 0.5 s plan of it failed (status None, 2026-12-09).
+                    first_status = approach_result.status
+                    approach_result = motion_gen.plan_single(
+                        retract_js, Pose.from_matrix(world_from_approach), MotionGenPlanConfig(
+                            timeout=APPROACH_RETRY_TIMEOUT_S, enable_graph=True, enable_finetune_trajopt=False,
+                            time_dilation_factor=config.time_dilation_factor))
+                    _log.info("Approach for %s: the 0.5 s plan failed (%s); with %.0f s and graph search: %s",
+                              ground_op.name, first_status, APPROACH_RETRY_TIMEOUT_S,
+                              "planned" if approach_result.success else approach_result.status)
                 if not approach_result.success:
                     _log.error(
                         "Approach plan failed for %s (status=%s). The state it plans FROM "
@@ -677,6 +783,7 @@ def solve_curobo(
                 motion_gen.world_collision.update_obstacle_pose(
                     obj, Pose.from_matrix(obj_pose), update_cpu_reference=True
                 )
+                _move_plate_with(motion_gen, held_plates.pop(obj, None), obj_pose)
 
             # Open the gripper for visualization purposes
             if config.robot == "ur5":
@@ -737,6 +844,18 @@ def solve_curobo(
                 world_from_ee = world_from_grasp @ world.tool_from_ee
                 world_from_approach = world_from_ee @ approach_offset
                 approach_result = motion_gen.plan_single(retract_js, Pose.from_matrix(world_from_approach), carry_plan_config)
+                if not approach_result.success:
+                    # The carry, once more with time (and graph search) as for a Pick's approach; the
+                    # upright hold stays on, and the carry's tilt bound below still checks the result.
+                    first_status = approach_result.status
+                    approach_result = motion_gen.plan_single(
+                        retract_js, Pose.from_matrix(world_from_approach), MotionGenPlanConfig(
+                            timeout=APPROACH_RETRY_TIMEOUT_S, enable_graph=True, enable_finetune_trajopt=False,
+                            time_dilation_factor=config.time_dilation_factor,
+                            pose_cost_metric=carry_plan_config.pose_cost_metric))
+                    _log.info("Approach for %s: the 0.5 s plan failed (%s); with %.0f s and graph search: %s",
+                              ground_op.name, first_status, APPROACH_RETRY_TIMEOUT_S,
+                              "planned" if approach_result.success else approach_result.status)
                 if not approach_result.success:
                     _log.error(
                         "Approach plan failed for %s (status=%s). The state it plans FROM "
@@ -817,6 +936,7 @@ def solve_curobo(
                 motion_gen.world_collision.update_obstacle_pose(
                     obj, Pose.from_matrix(obj_pose), update_cpu_reference=True
                 )
+                _move_plate_with(motion_gen, held_plates.pop(obj, None), obj_pose)
 
             # Open the gripper for visualization purposes
             if config.robot == "ur5":
@@ -874,6 +994,18 @@ def solve_curobo(
                 world_from_ee = world_from_grasp @ world.tool_from_ee
                 world_from_approach = world_from_ee @ approach_offset
                 approach_result = motion_gen.plan_single(retract_js, Pose.from_matrix(world_from_approach), carry_plan_config)
+                if not approach_result.success:
+                    # The carry, once more with time (and graph search) as for a Pick's approach; the
+                    # upright hold stays on, and the carry's tilt bound below still checks the result.
+                    first_status = approach_result.status
+                    approach_result = motion_gen.plan_single(
+                        retract_js, Pose.from_matrix(world_from_approach), MotionGenPlanConfig(
+                            timeout=APPROACH_RETRY_TIMEOUT_S, enable_graph=True, enable_finetune_trajopt=False,
+                            time_dilation_factor=config.time_dilation_factor,
+                            pose_cost_metric=carry_plan_config.pose_cost_metric))
+                    _log.info("Approach for %s: the 0.5 s plan failed (%s); with %.0f s and graph search: %s",
+                              ground_op.name, first_status, APPROACH_RETRY_TIMEOUT_S,
+                              "planned" if approach_result.success else approach_result.status)
                 if not approach_result.success:
                     _log.error(
                         "Approach plan failed for %s (status=%s). The state it plans FROM "
@@ -1018,6 +1150,31 @@ def solve_curobo(
     js_home = JointState.from_position(q_home[None])
     with timer.time("curobo_planning"):
         result = motion_gen.plan_single_js(js_last, js_home, plan_config)
+    home_segments = [result] if result.success else []
+    if not result.success:
+        # Straight up first, then home: from beside a vessel just set down, the direct
+        # joint-space way is the one that fails (TRAJOPT_FAIL on 5 of 8 B -> C seeds,
+        # 2026-12-09) and the one that would sweep through it.
+        for lift in GO_HOME_LIFTS_M:
+            world_from_up = world.kin_model.get_state(js_last.position).ee_pose.get_matrix()[0].clone()
+            world_from_up[2, 3] += lift
+            with timer.time("curobo_planning"):
+                up = motion_gen.plan_single(js_last, Pose.from_matrix(world_from_up), grasp_plan_config)
+                if not up.success:
+                    up = motion_gen.plan_single(js_last, Pose.from_matrix(world_from_up), plan_config)
+                if not up.success:
+                    continue
+                js_up = _plan_end_js(up, js_last)
+                home = motion_gen.plan_single_js(js_up, js_home, plan_config)
+            if home.success:
+                _log.info("Go home planned via a %.0f mm lift.", lift * 1e3)
+                result, home_segments = home, [up, home]
+                break
+    if REQUIRE_GO_HOME and not result.success:
+        raise RuntimeError(
+            "GO_HOME_REQUIRED: could not plan the return to home (status=%s), directly or via a "
+            "lift of %s m; the real cell's executor would go home without knowing the vessels"
+            % (getattr(result, "status", None), list(GO_HOME_LIFTS_M)))
     if not result.success:
         # Returning to the home configuration is NOT part of the task: by this point
         # the object has been picked, poured and placed, and every task-relevant
@@ -1031,13 +1188,14 @@ def solve_curobo(
             getattr(result, "status", None),
         )
     else:
-        dt = result.interpolation_dt
-        plan = result.get_interpolated_plan()
-        if plan.position is not None and plan.position.shape[0] > 0:
-            accum_plans.append({"type": "trajectory", "plan": plan, "dt": dt, "op_name": op_name})
-            _ = visualizer.log_joint_trajectory(plan.position, timeline=timeline, start_time=ts, dt=dt)
-        else:
-            _log.warning("Skipping degenerate empty go-home trajectory segment.")
+        for seg in home_segments:
+            dt = seg.interpolation_dt
+            plan = seg.get_interpolated_plan()
+            if plan.position is not None and plan.position.shape[0] > 0:
+                accum_plans.append({"type": "trajectory", "plan": plan, "dt": dt, "op_name": op_name})
+                ts = visualizer.log_joint_trajectory(plan.position, timeline=timeline, start_time=ts, dt=dt)
+            else:
+                _log.warning("Skipping degenerate empty go-home trajectory segment.")
         _log.debug("Planned to go home")
 
     _log.info(f"Motion planning metrics: {timer.get_summary('curobo_planning')}")

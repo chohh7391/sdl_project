@@ -1,4 +1,5 @@
 from typing import Dict, List, Any
+import os
 
 import numpy as np
 from curobo.geom.types import Obstacle
@@ -64,13 +65,30 @@ def load_transfer_env(
     lean = lean / norm if norm > 1e-6 else np.array([1.0, 0.0])
     lip_radius = from_vessel.dims[0] / 2.0
     yaw = float(np.arctan2(lean[1], lean[0]))
+    # On the real cell with --material the pouring controller pours, not this plan:
+    # from the pose the plan starts the pour at, it aligns the vessel's lip just
+    # outside the receiver's near rim and tips it toward the FINGERTIPS (lip_path.cpp
+    # at tilt 0: lip lip_gap short of the rim). With SDL_POUR_AXIS_OFFSET_M set, the
+    # region is centred on the target instead and widened by that much on every
+    # side, and cutamp (particle_initialization.pour_from_fingertips) puts each pour
+    # start with the source's axis that far back from the target's along the way
+    # the planner's grasp points the fingertips -- the lip where the controller wants
+    # it (plan_remote.sh: receiver_radius 0.025 + lip_gap 0.005 + vessel_radius 0.025
+    # = 0.055 from pouring_controller.yaml). Unset or 0 = the source's radius along
+    # the lean, the lip over the mouth, as the plan's own pour needs. Author
+    # 2026-12-08 ("Yes, move it"), after the align from the old start measured
+    # 88-97 mm on B -> C against 84 mm on the real pours that worked. The yaw (the
+    # plan's own lean) is kept: that pour is spliced out on the real cell anyway.
+    axis_offset = float(os.environ.get("SDL_POUR_AXIS_OFFSET_M", "") or 0.0)
+    if axis_offset > 0.0:
+        lip_radius = 0.0
 
     # How far off the mouth the vessel's lip may be PLANNED. The region was
     # authored 0.08 m wide, which allows 10 mm (0.04 - 0.005 sphere radius -
     # 0.025 vessel half-width) before execution error is added; measured lip
     # error at peak tilt was then 17-27 mm against a ~17 mm mouth radius.
     POUR_LIP_ALLOWANCE_M = 0.004
-    pour_span = region_dims_for(from_vessel.dims[0], POUR_LIP_ALLOWANCE_M)
+    pour_span = region_dims_for(from_vessel.dims[0], POUR_LIP_ALLOWANCE_M) + 2.0 * axis_offset
     entities["pour_region"].dims = [pour_span, pour_span, entities["pour_region"].dims[2]]
     entities["pour_region"].pose = [
         float(to_vessel.pose[0] - lip_radius * lean[0]),

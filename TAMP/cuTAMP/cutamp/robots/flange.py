@@ -56,6 +56,29 @@ ENV = "SDL_GRIPPER_FLANGE_M"
 RADIUS_ENV = "SDL_GRIPPER_FLANGE_RADIUS_M"
 CAMERA_ENV = "SDL_WRIST_CAMERA_MOUNT_DEG"
 YAW_ENV = "SDL_GRIPPER_YAW_DEG"
+#: The stack's MEASURED envelope, replacing the radius' cylinder: "xmin,xmax,ymin,ymax,zlen"
+#: metres in wrist3_link, x and y about the flange axis and z from the flange face out to
+#: zlen. The author measured (2026-12-08), within 0.15 of the flange, in axes of their own:
+#: +x 0.06, -x 0.09 (cables), +y 0.03, -y 0.08 (camera mount); past that only the AG-95.
+#: Those axes are turned 90 deg from the model's wrist3_link: the camera is at wrist3 -x
+#: (hand-eye, azimuth 179 deg, camera_extrinsics.yaml), and the author confirmed it the
+#: same day in RViz (tool pointing down, the camera on the world +y side, where wrist3 -x
+#: was). So their y is wrist3 x and their x is wrist3 -y (right-handed; it also keeps the
+#: D435 body's 65 mm reach on wrist3 +y inside the 0.09 cable side), and in wrist3_link
+#: the stack is x -0.08..+0.03, y -0.06..+0.09. Unset = cylinder.
+BOX_ENV = "SDL_GRIPPER_STACK_BOX_M"
+#: The AG-95's MEASURED envelope past the stack's: "xmin,xmax,ymin,ymax,z0,z1" metres,
+#: wrist3_link, z from the flange face. The author's numbers past 0.15, x +-0.05 and y +-0.03
+#: in their axes, are x +-0.03, y +-0.05 in wrist3_link (the long side along the jaws, which
+#: close along wrist3 y). z1 0.236 makes the spheres stop where the shared model's body
+#: spheres do (0.103 + 0.144 = 0.247 from the flange); the fingers ride their own links out
+#: to the ~0.30 tip. Replaces the body spheres (r 0.058). Unset = those.
+BODY_BOX_ENV = "SDL_GRIPPER_BODY_BOX_M"
+#: The cell (x, y, z) an envelope is cut into, one sphere each, only round its sides and
+#: its two ends (the inside never meets anything first). A sphere overhangs its cell's
+#: face centre by r - cell/2: the long x cell keeps that to ~5 mm on the x faces, which
+#: face up and down in a level side grasp (wrist3 +x is world -z there); y and z take more.
+BOX_CELL_M = (0.05, 0.022, 0.025)
 #: The D435 wrist mount's ring, under the stack (ring_t in fr5_d435_mount.scad).
 CAMERA_SPACER_M = 0.004
 #: Its boxes in its own frame, metres (+z down the tool axis from the flange
@@ -108,6 +131,49 @@ def flange_radius_m():
     return radius
 
 
+def _box_env(env, fields):
+    """A measured envelope from *env* ("xmin,xmax,ymin,ymax,..."), or None when unset."""
+    raw = os.environ.get(env, "").strip()
+    if not raw:
+        return None
+    v = [float(x) for x in raw.split(",")]
+    if len(v) != len(fields.split(",")):
+        raise ValueError("%s=%r: give %s in metres" % (env, raw, fields))
+    xmin, xmax, ymin, ymax = v[:4]
+    if not (xmin < 0.0 < xmax and ymin < 0.0 < ymax) or max(abs(xmin), xmax, abs(ymin), ymax) > MAX_RADIUS_M:
+        raise ValueError("%s=%r: the box has to enclose the flange axis, sides within %.2f m"
+                         % (env, raw, MAX_RADIUS_M))
+    return tuple(v)
+
+
+def stack_box_m():
+    """SDL_GRIPPER_STACK_BOX_M as (xmin, xmax, ymin, ymax, zlen), or None."""
+    v = _box_env(BOX_ENV, "xmin,xmax,ymin,ymax,zlen")
+    if v is not None and not 0.0 < v[4] <= MAX_FLANGE_M:
+        raise ValueError("%s: zlen is metres, 0..%.2f" % (BOX_ENV, MAX_FLANGE_M))
+    return v
+
+
+def body_box_m():
+    """SDL_GRIPPER_BODY_BOX_M as (xmin, xmax, ymin, ymax, z0, z1), or None."""
+    v = _box_env(BODY_BOX_ENV, "xmin,xmax,ymin,ymax,z0,z1")
+    if v is not None and not 0.0 <= v[4] < v[5] <= 0.5:
+        raise ValueError("%s: z0 < z1, metres from the flange face, up to 0.5" % BODY_BOX_ENV)
+    return v
+
+
+def shell_spheres(lo, hi, cell=BOX_CELL_M):
+    """Spheres over the box lo..hi's cells on its x/y sides and its two z ends."""
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    cell = np.broadcast_to(np.asarray(cell, float), 3)
+    n = np.maximum(1, np.ceil((hi - lo) / cell - 1e-9)).astype(int)
+    step = (hi - lo) / n
+    r = 0.5 * float(np.linalg.norm(step))
+    return [(lo + step * (np.array([i, j, k]) + 0.5), r)
+            for i in range(n[0]) for j in range(n[1]) for k in range(n[2])
+            if i in (0, n[0] - 1) or j in (0, n[1] - 1) or k in (0, n[2] - 1)]
+
+
 def camera_mount_deg():
     """The wrist camera mount's azimuth from SDL_WRIST_CAMERA_MOUNT_DEG, or None without one."""
     raw = os.environ.get(CAMERA_ENV, "").strip()
@@ -138,9 +204,11 @@ def _rz(deg):
     return np.array([[math.cos(a), -math.sin(a), 0.0], [math.sin(a), math.cos(a), 0.0], [0.0, 0.0, 1.0]])
 
 
-def _tag(flange, radius=0.0, camera=None, yaw=0.0):
+def _tag(flange, radius=0.0, camera=None, yaw=0.0, box=None, body=None):
     tag = "flange_%gmm" % round(flange * 1e3, 3)
-    tag += "_r%gmm" % round(radius * 1e3, 3) if radius > 0.0 else ""
+    tag += "_r%gmm" % round(radius * 1e3, 3) if radius > 0.0 and box is None else ""
+    tag += ("_box" + "_".join("%g" % round(v * 1e3, 1) for v in box)) if box is not None else ""
+    tag += ("_body" + "_".join("%g" % round(v * 1e3, 1) for v in body)) if body is not None else ""
     tag += "_yaw%gdeg" % round(yaw, 3) if yaw else ""
     return tag + ("_cam%gdeg" % round(camera, 3) if camera is not None else "")
 
@@ -248,7 +316,7 @@ def stack_spheres(length, radius):
             for k in range(count)]
 
 
-def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None, yaw=0.0):
+def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None, yaw=0.0, box=None, body_box=None):
     """A copy of the sphere table *src* with the gripper's body spheres moved out.
 
     The gripper body is covered by wrist3_link spheres past the flange face.
@@ -286,8 +354,24 @@ def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None, yaw=0.0):
             # The patched joint also turns STACK_LINK by *yaw* about the tool
             # axis; the mount does not turn with it.
             mount = camera_spheres(camera, R @ _rz(yaw), t + np.array([0.0, 0.0, length]))
+        # A measured envelope is given in wrist3_link from the flange face; it is carried
+        # into STACK_LINK where the patched joint puts it (out by the stack, turned by yaw).
+        Rs, ts = R @ _rz(yaw), t + np.array([0.0, 0.0, length])
+
+        def in_stack_link(lo, hi):
+            return [{"center": [round(float(v), 6) for v in Rs.T @ (c - ts)], "radius": round(r, 6)}
+                    for c, r in shell_spheres(lo, hi)]
+
+        if box is None:
+            stack = stack_spheres(length, radius)
+        else:
+            xmin, xmax, ymin, ymax, zlen = box
+            stack = in_stack_link((xmin, ymin, FLANGE_FACE_Z), (xmax, ymax, FLANGE_FACE_Z + zlen))
+        if body_box is not None:
+            xmin, xmax, ymin, ymax, z0, z1 = body_box
+            body = in_stack_link((xmin, ymin, FLANGE_FACE_Z + z0), (xmax, ymax, FLANGE_FACE_Z + z1))
         table["collision_spheres"]["wrist3_link"] = before
-        table["collision_spheres"][STACK_LINK] = stack_spheres(length, radius) + body + mount
+        table["collision_spheres"][STACK_LINK] = stack + body + mount
     else:
         keep = min(past, key=lambda s: s["center"][2])
         Rz = _rz(yaw)
@@ -295,7 +379,7 @@ def patched_spheres(src, flange, radius=0.0, urdf=None, camera=None, yaw=0.0):
                                  Rz @ np.array([s["center"][0], s["center"][1], s["center"][2] + flange])])
                  for s in past]
         table["collision_spheres"]["wrist3_link"] = before + [dict(keep)] + moved
-    dst = src.with_name("%s.%s%s" % (src.stem, _tag(flange, radius, camera, yaw), src.suffix))
+    dst = src.with_name("%s.%s%s" % (src.stem, _tag(flange, radius, camera, yaw, box, body_box), src.suffix))
     with open(dst, "w") as f:
         yaml.safe_dump(table, f, sort_keys=False)
     return dst
@@ -314,8 +398,13 @@ def apply_to_curobo_cfg(cfg):
     kin = cfg["robot_cfg"]["kinematics"]
     urdf = Path(kin["external_asset_path"]) / kin["urdf_path"]
     spheres = Path(kin["external_robot_configs_path"]) / kin["collision_spheres"]
+    box, body_box = stack_box_m(), body_box_m()
+    for env, value in ((BOX_ENV, box), (BODY_BOX_ENV, body_box)):
+        if value is not None and radius <= 0.0:
+            raise ValueError("%s needs %s set as well (the spheres ride %s)" % (env, RADIUS_ENV, STACK_LINK))
     kin["collision_spheres"] = str(
-        patched_spheres(spheres, flange, radius, urdf, camera, yaw).relative_to(kin["external_robot_configs_path"]))
+        patched_spheres(spheres, flange, radius, urdf, camera, yaw, box, body_box)
+        .relative_to(kin["external_robot_configs_path"]))
     kin["urdf_path"] = str(patched_urdf(urdf, flange, radius, camera, yaw).relative_to(kin["external_asset_path"]))
     if radius > 0.0:
         # Checked against the arm like any link, the wrist and the gripper aside.
@@ -329,7 +418,10 @@ def apply_to_curobo_cfg(cfg):
              (", %s=%g" % (CAMERA_ENV, camera)) if camera is not None else "",
              (", %s=%g" % (YAW_ENV, yaw)) if yaw else "",
              _stack_length(flange, camera) * 1e3,
-             ("tool changer, r %g mm" % (radius * 1e3)) if radius else "adapter flange",
+             ((("tool changer, measured box %s mm" % "/".join("%g" % round(v * 1e3, 1) for v in box)) if box
+               else ("tool changer, r %g mm" % (radius * 1e3)))
+              + ((", AG-95 measured box %s mm" % "/".join("%g" % round(v * 1e3, 1) for v in body_box))
+                 if body_box else "")) if radius else "adapter flange",
              (" and the D435 wrist mount's 4 mm ring, its camera at %g deg" % camera) if camera is not None else "",
              (", turned %g deg about the tool axis" % yaw) if yaw else "",
              kin["urdf_path"], kin["collision_spheres"]))

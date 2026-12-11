@@ -7,6 +7,7 @@
 # without an express license agreement from NVIDIA CORPORATION or
 # its affiliates is strictly prohibited.
 
+import copy
 import logging
 import warnings
 from functools import cached_property
@@ -35,6 +36,9 @@ from cutamp.utils.common import sample_between_bounds, get_world_cfg, pose_list_
 from cutamp.utils.shapes import sample_greedy_surface_spheres
 
 _log = logging.getLogger(__name__)
+
+#: Spare attachment spheres for a held vessel's tag plate (motion_solver._plate_spheres).
+PLATE_ATTACH_SLOTS = 64
 
 
 class TAMPWorld:
@@ -222,7 +226,14 @@ class TAMPWorld:
         else:
             raise ValueError(f"Unsupported robot: {self.robot_name}")
 
-        max_num_spheres = max([len(sphs) for sphs in self._obj_to_spheres.values()])
+        # A copy: the *_curobo_cfg() dicts are lru_cached, and the IK solver of every later
+        # world is built from the same dict (new_ik_solver). Setting the attachment's sphere
+        # count in place gave the next planning attempt's IK solver ~130 of them, and its
+        # Pick then solved 0 of 1024 on every attempt after the first (2026-12-09).
+        robot_cfg = copy.deepcopy(robot_cfg)
+        # + room for a held beaker's tag plate, which rides with it (motion_solver
+        # PLATE_SPHERE_R_M: 49 spheres of the 88 mm plate; 2026-12-09).
+        max_num_spheres = max([len(sphs) for sphs in self._obj_to_spheres.values()]) + PLATE_ATTACH_SLOTS
         robot_cfg["robot_cfg"]["kinematics"]["extra_collision_spheres"]["attached_object"] = max_num_spheres
         _log.info(f"Setting number of spheres for attachments to {max_num_spheres}")
 

@@ -169,11 +169,23 @@ def solve_curobo_candidates(
     candidate the environment's poses are restored, the collision world is reloaded from them, and
     the attachment is dropped.
     """
-    if len(candidates) == 1:
-        return solve_curobo(plan_info, candidates[0], world, config, timer, visualizer)
-
     obstacles = list({id(o): o for o in list(world.env.movables) + list(world.env.statics)}.values())
     initial_poses = [(o, copy.deepcopy(o.pose)) for o in obstacles]
+
+    def restore_env():
+        for obj, pose in initial_poses:
+            obj.pose = copy.deepcopy(pose)
+            if hasattr(obj, "old_get_bounding_spheres"):
+                obj.get_bounding_spheres = obj.old_get_bounding_spheres
+                del obj.old_get_bounding_spheres
+
+    if len(candidates) == 1:
+        try:
+            return solve_curobo(plan_info, candidates[0], world, config, timer, visualizer)
+        except Exception:
+            restore_env()
+            raise
+
     motion_gen = world.get_motion_gen(collision_activation_distance=config.world_activation_distance)
     world_cfg = motion_gen.world_model
     kinematics = motion_gen.robot_cfg.kinematics.kinematics_config
@@ -205,6 +217,10 @@ def solve_curobo_candidates(
             continue
         _log.info(f"[curobo] candidate {i + 1}/{len(candidates)} gave a full motion plan")
         return plan
+    # The last candidate's leftovers too: the server's next attempt plans in this same environment,
+    # and found the vessel where the failed candidate had set it (2026-12-09: the Pick's IK then
+    # solved 0 of 1024 on every attempt after the first).
+    restore_env()
     raise error
 
 
