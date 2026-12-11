@@ -98,6 +98,9 @@ from sdl_cell_tasks.utils.pour_controller import checked_pour_controller
 CONTAINER_KEY = 'pour_container_grams'
 #: Read the empty receiver off the scale just before the pour.
 CONTAINER_AUTO = 'auto'
+#: Say this for the grams to pour everything out instead: no scale, the vessel
+#: tipped to the controller's end tilt and held there (Pour.action MODE_ALL).
+POUR_ALL = 'all'
 #: Where the held vessel's marker is published: pour_vessel.yaml's topic.
 DEFAULT_MARKER_TOPIC = '/perception/object_pose/held_beaker'
 #: Say this instead of a topic to leave the measuring to the controller, at the pour.
@@ -127,8 +130,12 @@ class PourRequest:
 
     def __init__(self, target_grams, container, material='liquid', flow_index=0.0,
                  timeout=0.0, marker_topic=DEFAULT_MARKER_TOPIC, required=False,
-                 receiver_rim=None, grasp_marker=None, put_back=PUT_BACK_ELSEWHERE):
+                 receiver_rim=None, grasp_marker=None, put_back=PUT_BACK_ELSEWHERE,
+                 pour_all=False, max_tilt=0.0):
+        #: Grams to pour; 0.0 when pour_all.
         self.target_grams = target_grams
+        #: Pour everything out, reading no scale (Pour.action MODE_ALL).
+        self.pour_all = bool(pour_all)
         #: Grams, or CONTAINER_AUTO.
         self.container = container
         self.material = material
@@ -149,6 +156,10 @@ class PourRequest:
         #: Where the vessel is set down after the pour: PUT_BACK_START (where it
         #: was taken from) or PUT_BACK_ELSEWHERE.
         self.put_back = put_back
+        #: The goal's max_tilt [rad]; 0 leaves it to the controller (a pour-all
+        #: then drains to drain.end_tilt). For a pour-all whose plan reaches less
+        #: than that: the drain fails when it cannot reach its bound (12-09).
+        self.max_tilt = float(max_tilt)
 
     def as_dict(self):
         return {
@@ -162,6 +173,8 @@ class PourRequest:
             'receiver_rim': self.receiver_rim,
             'grasp_marker': self.grasp_marker,
             'put_back': self.put_back,
+            'pour_all': self.pour_all,
+            'max_tilt': self.max_tilt,
         }
 
 
@@ -177,6 +190,7 @@ POUR_PARAM_DEFAULTS = {
     'replay_pour_receiver': None,
     'replay_pour_grasp_marker': None,
     'replay_pour_put_back': PUT_BACK_ELSEWHERE,
+    'replay_pour_max_tilt_deg': 0.0,
 }
 
 
@@ -197,7 +211,9 @@ def parse_pour_request(params, prefix='replay_pour_'):
 
     *params* is the task's own parameters (``robot_config['task_params']``, a
     YAML mapping, so a value may arrive as a number, a bool or a string). Keys,
-    all under *prefix*: ``grams`` (0 or unset: no pour), ``container`` (grams,
+    all under *prefix*: ``grams`` (0 or unset: no pour; ``all`` to pour
+    everything out with no scale -- ``container`` is then not read and the
+    receiver need not be on the pan), ``container`` (grams,
     or ``auto`` -- the default -- to read the empty receiver off the scale),
     ``material`` (``liquid`` or ``granular``), ``flow_index`` (0..1),
     ``timeout`` (seconds; 0 leaves it to the controller) and ``marker_topic``
@@ -207,16 +223,23 @@ def parse_pour_request(params, prefix='replay_pour_'):
     ``receiver`` and ``grasp_marker`` (``x, y, z`` in the arm's base frame [m],
     a list of three numbers or a ``"x,y,z"`` string; unset: none) and
     ``put_back`` (``start`` or ``elsewhere``, the default) -- see the module
-    docstring for those three.
+    docstring for those three -- and ``max_tilt_deg`` (the goal's tilt bound in
+    degrees; 0 or unset leaves it to the controller: a pour-all drains to the
+    controller's drain.end_tilt, which a plan may not reach).
     """
-    grams = _amount(params, prefix + 'grams')
+    raw_grams = params.get(prefix + 'grams')
+    pour_all = isinstance(raw_grams, str) and raw_grams.strip().lower() == POUR_ALL
+    grams = 0.0 if pour_all else _amount(params, prefix + 'grams')
     if not math.isfinite(grams) or grams < 0.0:
         raise ValueError('%sgrams must be a positive amount, or 0 for no pour; got %r'
                          % (prefix, grams))
-    if grams == 0.0:
+    if grams == 0.0 and not pour_all:
         return None
 
     raw = params.get(prefix + 'container')
+    if pour_all:
+        # Nothing is weighed, so there is no empty receiver to read.
+        raw = '0'
     raw = CONTAINER_AUTO if raw is None or raw == '' else str(raw).strip().lower()
     if raw == CONTAINER_AUTO:
         container = CONTAINER_AUTO
@@ -254,8 +277,13 @@ def parse_pour_request(params, prefix='replay_pour_'):
     if put_back not in PUT_BACK:
         raise ValueError('%sput_back must be one of %s: where the vessel is set down after the '
                          'pour; got %r' % (prefix, list(PUT_BACK), put_back))
+    max_tilt_deg = _amount(params, prefix + 'max_tilt_deg')
+    if not 0.0 <= max_tilt_deg <= 180.0:
+        raise ValueError('%smax_tilt_deg must be 0 (the controller\'s) or a tilt in degrees up to '
+                         '180; got %r' % (prefix, max_tilt_deg))
     return PourRequest(grams, container, material, flow_index, timeout, marker_topic,
-                       required == 'true', receiver_rim, grasp_marker, put_back)
+                       required == 'true', receiver_rim, grasp_marker, put_back, pour_all,
+                       math.radians(max_tilt_deg))
 
 
 def _point(params, key):
@@ -370,7 +398,8 @@ def pour_handover_children(robot_config, request, return_controller, pour_contro
         ),
     ])
     pour_behaviour = PourActionBehavior(
-        name='%sPour_%gg' % (prefix, request.target_grams),
+        name=('%sPour_All' % prefix if request.pour_all
+              else '%sPour_%gg' % (prefix, request.target_grams)),
         controller_name=pour,
         target_grams=request.target_grams,
         material=request.material,
@@ -379,6 +408,8 @@ def pour_handover_children(robot_config, request, return_controller, pour_contro
         timeout_sec=goal_timeout + POUR_OVERHEAD_SEC,
         pour_reference_joints=pour_reference,
         receiver_rim_center=request.receiver_rim,
+        pour_all=request.pour_all,
+        max_tilt=request.max_tilt,
         **container,
         **grasp,
     )

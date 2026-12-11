@@ -280,6 +280,8 @@ CallbackReturn PouringController::on_init()
         auto_declare<double>("max_back_tilt", max_back_tilt_);
         auto_declare<double>("weight_tolerance", weight_tolerance_);
         auto_declare<double>("max_delta_q", max_delta_q_);
+        auto_declare<double>("return_joint_speed", return_joint_speed_);
+        auto_declare<double>("return_joint_accel", return_joint_accel_);
         auto_declare<double>("tilt_accel", tilt_accel_);
         auto_declare<double>("tilt_jerk", tilt_jerk_);
         auto_declare<double>("ik_hold_ratio", ik_hold_ratio_);
@@ -333,6 +335,13 @@ CallbackReturn PouringController::on_init()
         auto_declare<double>("shaping.kernel_alpha", sd.kernel_alpha);
         auto_declare<double>("shaping.max_tilt_rate", sd.max_tilt_rate);
         auto_declare<double>("shaping.settle_hold_sec", sd.settle_hold_sec);
+        const pour::DrainConfig dd;
+        auto_declare<double>("drain.tilt_rate", dd.tilt_rate);
+        auto_declare<double>("drain.end_tilt", dd.end_tilt);
+        auto_declare<double>("drain.hold_sec", dd.hold_sec);
+        auto_declare<double>("drain.return_tilt_rate", dd.return_tilt_rate);
+        auto_declare<double>("drain.lip_height", drain_lip_height_);
+        auto_declare<bool>("drain.lift_first", drain_lift_first_);
 
         // ---- where the lip goes: `joint` or `measured` ----
         auto_declare<std::string>("pour_geometry", "joint");
@@ -409,6 +418,8 @@ bool PouringController::assign_parameters()
     liquid_tilt_about_ = node->get_parameter("liquid.tilt_about").as_string();
     granular_pour_direction_ = node->get_parameter("granular.pour_direction").as_double();
     granular_lip_height_ = node->get_parameter("granular.lip_height").as_double();
+    drain_lip_height_ = node->get_parameter("drain.lip_height").as_double();
+    drain_lift_first_ = node->get_parameter("drain.lift_first").as_bool();
     granular_lip_inset_ = node->get_parameter("granular.lip_inset").as_double();
     granular_max_tilt_ = node->get_parameter("granular.max_tilt").as_double();
     granular_timeout_ = node->get_parameter("granular.timeout").as_double();
@@ -419,6 +430,8 @@ bool PouringController::assign_parameters()
     max_back_tilt_ = node->get_parameter("max_back_tilt").as_double();
     weight_tolerance_ = node->get_parameter("weight_tolerance").as_double();
     max_delta_q_ = node->get_parameter("max_delta_q").as_double();
+    return_joint_speed_ = node->get_parameter("return_joint_speed").as_double();
+    return_joint_accel_ = node->get_parameter("return_joint_accel").as_double();
     tilt_accel_ = node->get_parameter("tilt_accel").as_double();
     tilt_jerk_ = node->get_parameter("tilt_jerk").as_double();
     ik_hold_ratio_ = node->get_parameter("ik_hold_ratio").as_double();
@@ -534,6 +547,13 @@ bool PouringController::assign_parameters()
             granular_lip_height_);
         return false;
     }
+    if (!std::isfinite(drain_lip_height_) || drain_lip_height_ < 0.0 ||
+        drain_lip_height_ > 0.2) {
+        RCLCPP_ERROR(logger,
+            "drain.lip_height must be 0 (use geometry.lip_height) or up to 0.2 m (got %f)",
+            drain_lip_height_);
+        return false;
+    }
     if (!std::isfinite(granular_lip_inset_) || granular_lip_inset_ < 0.0 ||
         granular_lip_inset_ > 0.1) {
         RCLCPP_ERROR(logger,
@@ -604,6 +624,16 @@ bool PouringController::assign_parameters()
         return false;
     }
 
+    drain_config_.tilt_rate = node->get_parameter("drain.tilt_rate").as_double();
+    drain_config_.end_tilt = node->get_parameter("drain.end_tilt").as_double();
+    drain_config_.hold_sec = node->get_parameter("drain.hold_sec").as_double();
+    drain_config_.return_tilt_rate = node->get_parameter("drain.return_tilt_rate").as_double();
+    drain_config_.tilt_epsilon = planner_config_.tilt_epsilon;
+    if (!drain_.configure(drain_config_, why)) {
+        RCLCPP_ERROR(logger, "Drain pour law rejected its configuration: %s", why.c_str());
+        return false;
+    }
+
     law_name_ = node->get_parameter("law").as_string();
     if (law_name_ == "phase_machine") {
         law_ = &planner_;
@@ -616,6 +646,7 @@ bool PouringController::assign_parameters()
             "better on this cell is what running both is for", law_name_.c_str());
         return false;
     }
+    configured_law_ = law_;
 
     const std::string geometry = node->get_parameter("pour_geometry").as_string();
     if (geometry == "joint") {
@@ -931,6 +962,7 @@ CallbackReturn PouringController::on_configure(const rclcpp_lifecycle::State & p
     action_server_->set_defaults(defaults);
     action_server_->set_granular_max_tilt(granular_max_tilt_);
     action_server_->set_granular_timeout(granular_timeout_);
+    action_server_->set_drain_max_tilt(drain_config_.end_tilt);
     // The lip path is laid out around the receiver, so a measured pour cannot
     // start without being told where it is.
     action_server_->set_requires_receiver(measured_geometry_);
@@ -1076,7 +1108,27 @@ void PouringController::finish()
                                           elapsed_, report.trim_pulses,
                                           report.measured_afterflow);
     }
+    return_planned_ = false;
     phase_ = Phase::Idle;
+}
+
+void PouringController::plan_return()
+{
+    return_from_ = q_ref_;
+    const double far = (q_start_ - return_from_).cwiseAbs().maxCoeff();
+    // s = 10u^3 - 15u^4 + 6u^5, u = t/T: speed peaks at 1.875/T, acceleration
+    // at 5.7735/T^2, and both are zero at the ends.
+    const double speed = std::max(return_joint_speed_, 1e-6);
+    const double accel = std::max(return_joint_accel_, 1e-6);
+    return_duration_ = std::max({1.875 * far / speed, std::sqrt(5.7735 * far / accel), 1e-3});
+    return_elapsed_ = 0.0;
+    return_planned_ = true;
+    if (far > 0.01) {
+        RCLCPP_INFO(get_node()->get_logger(),
+            "Returning to where the goal started in joint space: %.3f rad on the joint that moves "
+            "most, over %.1f s (return_joint_speed %.2f rad/s, return_joint_accel %.2f rad/s^2)",
+            far, return_duration_, return_joint_speed_, return_joint_accel_);
+    }
 }
 
 pour::PourRequest PouringController::make_request() const
@@ -1101,6 +1153,20 @@ pour::PourRequest PouringController::make_request() const
 
 bool PouringController::start_goal(double now)
 {
+    // A goal that empties the vessel reads no scale and has no target to stop
+    // at; every other goal runs the law this controller was configured with.
+    const bool drain = action_server_->bounds().mode == PourAction::Goal::MODE_ALL;
+    law_ = drain ? static_cast<pour::PourLaw *>(&drain_) : configured_law_;
+    if (drain) {
+        RCLCPP_INFO(get_node()->get_logger(),
+            "Pouring everything out: no scale, %.3f rad/s to %.3f rad (%.1f deg), held %.1f s, "
+            "back at %.3f rad/s", std::min(drain_config_.tilt_rate,
+                                           action_server_->bounds().max_tilt_rate > 0.0
+                                               ? action_server_->bounds().max_tilt_rate
+                                               : drain_config_.tilt_rate),
+            action_server_->bounds().max_tilt, action_server_->bounds().max_tilt * 180.0 / M_PI,
+            drain_config_.hold_sec, drain_config_.return_tilt_rate);
+    }
     // A granular bed and a liquid are not tipped the same way. Tipped toward
     // the fingertips -- the reference recordings' way, and water's -- the tilt
     // is the wrist pitching, which on this arm is j2 + j3 + j4, and sugar
@@ -1221,6 +1287,7 @@ bool PouringController::start_goal(double now)
     law_started_ = false;
     pending_success_ = false;
     pending_reason_.clear();
+    return_planned_ = false;
 
     if (measured_geometry_) {
         phase_ = Phase::Measure;
@@ -1248,7 +1315,14 @@ void PouringController::start_pour(double now)
     if (measured_geometry_) {
         // Past this the lip would have to leave the mouth to keep the jaws off
         // the rim, and the stream would leave with it.
+        const double asked = request.max_tilt;
         request.max_tilt = std::min(request.max_tilt, lip_path_.last_landing_tilt());
+        if (law_ == &drain_ && request.max_tilt < asked) {
+            RCLCPP_WARN(get_node()->get_logger(),
+                "Pouring everything out stops at %.3f rad (%.1f deg), not %.3f rad: past it the "
+                "lip leaves the receiver's mouth. Whatever is still in the vessel there stays in",
+                request.max_tilt, request.max_tilt * 180.0 / M_PI, asked);
+        }
     }
     tilt_bound_ = request.max_tilt;
     tap_bound_ = request.max_tilt;
@@ -1566,6 +1640,13 @@ bool PouringController::plan_pour_geometry(std::string & why)
         lip_config.lip_height = granular_lip_height_;
         lip_config.max_height = std::max(lip_config.max_height, granular_lip_height_);
     }
+    // A pour-all (no scale) has its own height: round two's B -> C drained from
+    // 85 mm and landed beyond C (2026-12-10, run_09 and run_10).
+    const bool pour_all = action_server_->bounds().mode == PourAction::Goal::MODE_ALL;
+    if (pour_all && drain_lip_height_ > 0.0) {
+        lip_config.lip_height = drain_lip_height_;
+        lip_config.max_height = std::max(lip_config.max_height, drain_lip_height_);
+    }
     // The stream has to land in the receiver from the first tilt anything
     // can come out at -- and not before it: nothing pours below the seek's
     // fast range, which for a granular bed runs its angle of repose past
@@ -1629,10 +1710,20 @@ void PouringController::abort_before_motion(const std::string & reason)
 
 void PouringController::fail_geometric(const std::string & reason, Phase via)
 {
-    if (phase_ == Phase::Unalign || phase_ == Phase::Unlevel || phase_ == Phase::Return) {
-        // Already on the way back with a reason of its own. Only a failure to
-        // follow the way back changes anything: it goes to joint space.
-        if (via == Phase::Return) {
+    const bool backing = phase_ == Phase::Unalign || phase_ == Phase::Unlevel ||
+                         phase_ == Phase::Return ||
+                         (phase_ == Phase::Untilt && !pending_success_);
+    if (backing) {
+        // Already on the way back with a reason of its own, which stays the
+        // goal's. Only a failure to follow the way back changes anything: it
+        // goes to joint space.
+        if (via == Phase::Return && phase_ != Phase::Return) {
+            RCLCPP_WARN(get_node()->get_logger(),
+                "The way back could not be followed either (%s); going back to where the goal "
+                "started in joint space", reason.c_str());
+            ik_lagging_ = false;
+            ik_bad_since_ = -1.0;
+            ik_blocked_since_ = -1.0;
             phase_ = Phase::Return;
         }
         return;
@@ -1641,8 +1732,9 @@ void PouringController::fail_geometric(const std::string & reason, Phase via)
     pending_reason_ = poured ? "the pour reached its target, but then " + reason : reason;
     pending_success_ = false;
     RCLCPP_WARN(get_node()->get_logger(),
-        "Pour ending without reaching the target (%s); returning the arm to where the goal "
-        "started first", pending_reason_.c_str());
+        "Pour ending without reaching the target (%s); %s", pending_reason_.c_str(),
+        via == Phase::Return ? "going back to where the goal started in joint space"
+                             : "retracing the way it came, then back to where the goal started");
     ik_lagging_ = false;
     ik_bad_since_ = -1.0;
     ik_blocked_since_ = -1.0;
@@ -2178,10 +2270,12 @@ controller_interface::return_type PouringController::update_measured(double now,
             } else {
                 level_ramp_.reset();
             }
+            // Failing on the way in, it backs out the way it came, as slowly:
+            // only a failure on the way back goes to joint space.
             if (!track(level_move_.at(level_s_), now, why)) {
-                fail_geometric(why, Phase::Return);
+                fail_geometric(why, Phase::Unlevel);
             } else if (ik_blocked(now)) {
-                fail_geometric(blocked_reason(), Phase::Return);
+                fail_geometric(blocked_reason(), Phase::Unlevel);
             }
             publish_feedback_if_due(dt);
             return controller_interface::return_type::OK;
@@ -2206,9 +2300,9 @@ controller_interface::return_type PouringController::update_measured(double now,
                 align_ramp_.reset();
             }
             if (!track(lip_path_.ee_pose_aligning(align_s_), now, why)) {
-                fail_geometric(why, Phase::Return);
+                fail_geometric(why, Phase::Unalign);
             } else if (ik_blocked(now)) {
-                fail_geometric(blocked_reason(), Phase::Return);
+                fail_geometric(blocked_reason(), Phase::Unalign);
             }
             publish_feedback_if_due(dt);
             return controller_interface::return_type::OK;
@@ -2274,12 +2368,32 @@ controller_interface::return_type PouringController::update_measured(double now,
         const bool home = phase_ == Phase::Untilt && tilt_ == 0.0 && !ik_lagging_ &&
                           inset_cmd_ >= lip_path_.inset_limit(0.0) - 1e-9;
         if (home) {
+            // A pour-all's last drops fall from the lip once it is upright:
+            // retracing the align took it 15 mm back over the near rim at the
+            // pouring height first, and they ran down outside the receiver
+            // (round two, run_11, 2026-12-10). Straight up from where it poured.
+            if (drain_lift_first_ &&
+                action_server_->bounds().mode == PourAction::Goal::MODE_ALL) {
+                if (lip_path_.lift_first_return(inset_cmd_)) {
+                    RCLCPP_INFO(get_node()->get_logger(),
+                        "Leaving the receiver straight up from where the lip poured (%.1f mm "
+                        "past the near rim), then back to where it was measured: %.1f mm",
+                        inset_cmd_ * 1000.0, lip_path_.align_length() * 1000.0);
+                } else {
+                    RCLCPP_WARN(get_node()->get_logger(),
+                        "drain.lift_first: the start is not above the hold height, or part of "
+                        "the vessel or hand would still be at the rim up there; retracing the align");
+                }
+            }
             align_s_ = lip_path_.align_length();
             align_ramp_.reset();
             phase_ = Phase::Unalign;
         } else {
+            // Losing the lip path while tipping (j1 at its limit, 2026-12-07),
+            // the tilt comes back down along it, as slowly as a finished pour's:
+            // straight to joint space the wrist dropped 0.2 m in 1.2 s.
             if (!track(lip_path_.ee_pose(tilt_, inset_cmd_), now, why)) {
-                fail_geometric(why, Phase::Return);
+                fail_geometric(why, phase_ == Phase::Pouring ? Phase::Untilt : Phase::Return);
             } else if (phase_ == Phase::Untilt && ik_blocked(now, kReturnBlockFactor)) {
                 // On the way back the path retraces the way in, so a block
                 // here is not a reach: it is the old failure to follow.
@@ -2344,15 +2458,26 @@ controller_interface::return_type PouringController::update_measured(double now,
     if (phase_ == Phase::Return) {
         // Joint space, to the configuration the goal started in. After a clean
         // unalign this is the IK's residual, a fraction of a milliradian; after
-        // a failure to follow the path it is the whole way back.
+        // a failure to follow the way back it can be most of a radian. All
+        // joints go on one minimum-jerk profile (plan_return): each used to
+        // step at its own max_delta_q with no ramp, and on the rig
+        // (2026-12-07) the wrist dropped 0.2 m in 1.2 s, at up to ~0.9 m/s.
         last_phase_ = static_cast<std::uint8_t>(PourPhase::Done);
-        Eigen::VectorXd delta = q_start_ - q_ref_;
-        if (delta.cwiseAbs().maxCoeff() <= 1e-9) {
+        if (!return_planned_) {
+            plan_return();
+        }
+        return_elapsed_ = std::min(return_elapsed_ + dt, return_duration_);
+        if (return_elapsed_ >= return_duration_ &&
+            (q_start_ - q_ref_).cwiseAbs().maxCoeff() <= max_delta_q_) {
             write_command(q_start_);
             finish();
             return controller_interface::return_type::OK;
         }
-        delta = delta.array().max(-max_delta_q_).min(max_delta_q_);
+        const double u = return_elapsed_ / return_duration_;
+        const double s = u * u * u * (10.0 - 15.0 * u + 6.0 * u * u);
+        const Eigen::VectorXd target = return_from_ + s * (q_start_ - return_from_);
+        const Eigen::VectorXd delta =
+            (target - q_ref_).array().max(-max_delta_q_).min(max_delta_q_).matrix();
         write_command(q_ref_ + delta);
         publish_feedback_if_due(dt);
         return controller_interface::return_type::OK;

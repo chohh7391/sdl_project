@@ -235,6 +235,28 @@ Eigen::Isometry3d LipPath::ee_pose_aligning(double s) const
     return T;
 }
 
+bool LipPath::lift_first_return(double inset_now)
+{
+    const double height0 = lip0_.z() - receiver_.rim_center.z();
+    if (!(height0 > height_ + 1e-6) || !std::isfinite(inset_now)) {
+        return false;
+    }
+    // Up there the move across must not need the rim's clearance: every
+    // point, upright, above the rim by the gap.
+    for (const auto & d : points_) {
+        if (height0 + d.z() < config_.gap) {
+            return false;
+        }
+    }
+    waypoints_ = {lip0_, to_base(inset_now, 0.0, height0), to_base(inset_now, 0.0, height_)};
+    waypoint_s_.assign(waypoints_.size(), 0.0);
+    for (std::size_t i = 1; i < waypoints_.size(); ++i) {
+        waypoint_s_[i] = waypoint_s_[i - 1] + (waypoints_[i] - waypoints_[i - 1]).norm();
+    }
+    align_length_ = waypoint_s_.back();
+    return true;
+}
+
 void LipPath::build_at_height(double inset0, double lateral0, double height0, double max_tilt)
 {
     // Points that could be below the rim at some height the move passes

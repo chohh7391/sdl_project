@@ -24,6 +24,7 @@ No ROS graph: trees are built, not ticked, and the latch runs on a fake clock.
 """
 
 import json
+import math
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -300,8 +301,21 @@ def test_the_hand_over_sits_between_the_two_halves_of_the_move(tmp_path):
         'target_grams': 20.0, 'container': CONTAINER_AUTO, 'material': 'liquid',
         'flow_index': 0.0, 'timeout': 0.0, 'marker_topic': DEFAULT_MARKER_TOPIC,
         'required': False, 'receiver_rim': None, 'grasp_marker': None,
-        'put_back': 'elsewhere'}
+        'put_back': 'elsewhere', 'pour_all': False, 'max_tilt': 0.0}
     assert tree.replay_summary['pour_repeat'] == 1
+
+
+def test_a_pour_all_drains_to_the_plans_reach_when_given(tmp_path):
+    # 2026-12-09: a B -> C plan reached 92 deg, short of drain.end_tilt (100); the drain
+    # fails when it cannot reach its bound, so the task carries the plan's reach.
+    tree = _tree(tmp_path, replay_pour_grams='all', replay_pour_max_tilt_deg=90.0)
+    pour = [n for n in tree.iterate() if isinstance(n, PourActionBehavior)][0]
+    assert pour.pour_all
+    assert pour.max_tilt == pytest.approx(math.radians(90.0))
+    unset = _tree(tmp_path, replay_pour_grams='all')
+    assert [n for n in unset.iterate() if isinstance(n, PourActionBehavior)][0].max_tilt == 0.0
+    with pytest.raises(ValueError, match='max_tilt_deg'):
+        _tree(tmp_path, replay_pour_grams='all', replay_pour_max_tilt_deg=200.0)
 
 
 def test_the_pour_goes_where_the_receiver_was_perceived(tmp_path):
@@ -481,6 +495,29 @@ def test_a_malformed_pour_request_is_refused_by_name(config, fragment):
 def test_no_pour_target_means_no_pour():
     assert parse_pour_request({}) is None
     assert parse_pour_request({'replay_pour_grams': 0.0}) is None
+
+
+def test_all_pours_everything_out_and_reads_no_scale():
+    request = parse_pour_request({'replay_pour_grams': 'all',
+                                  'replay_pour_container': 'auto'})
+    assert request.pour_all
+    assert request.target_grams == 0.0
+    # Nothing is weighed, so no empty receiver is read either.
+    assert request.container == 0.0
+    assert parse_pour_request({'replay_pour_grams': 'ALL '}).pour_all
+    assert not parse_pour_request({'replay_pour_grams': 5.0}).pour_all
+    with pytest.raises(ValueError):
+        parse_pour_request({'replay_pour_grams': 'most'})
+
+
+def test_a_pour_all_hand_over_latches_no_scale_and_sends_mode_all(tmp_path):
+    tree = _tree(tmp_path, replay_pour_grams='all')
+    names = _replay_names(tree)
+    assert not any(n.endswith('Read_Empty_Receiver') for n in names)
+    pour = [n for n in tree.iterate() if isinstance(n, PourActionBehavior)][0]
+    assert pour.pour_all
+    assert pour.name == '3_Pour_All'
+    assert tree.replay_summary['pour']['pour_all'] is True
 
 
 # --- the scale latch --------------------------------------------------------

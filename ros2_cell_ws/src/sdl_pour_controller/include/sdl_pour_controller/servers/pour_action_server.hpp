@@ -35,6 +35,8 @@ using PourGoalHandle = rclcpp_action::ServerGoalHandle<PourAction>;
 //: they describe what is being poured and into what, and a controller has no
 //: business guessing either.
 struct PourBounds {
+    //: PourAction::Goal::MODE_TO_WEIGHT or MODE_ALL.
+    std::uint8_t mode{0};
     double target_grams{0.0};
     double container_grams{0.0};
     std::uint8_t material{0};
@@ -91,6 +93,8 @@ public:
     void set_granular_max_tilt(double max_tilt) { granular_max_tilt_ = max_tilt; }
     // The timeout a granular goal gets when it sets none; 0: the defaults'.
     void set_granular_timeout(double timeout) { granular_timeout_ = timeout; }
+    //: The end tilt of a pour-everything goal that sets no max_tilt [rad].
+    void set_drain_max_tilt(double max_tilt) { drain_max_tilt_ = max_tilt; }
     // Whether a goal must say where the receiver is (pour_geometry: measured).
     void set_requires_receiver(bool required) { requires_receiver_ = required; }
     const PourBounds & bounds() const { return bounds_; }
@@ -108,6 +112,7 @@ private:
     bool requires_receiver_{false};
     double granular_max_tilt_{0.0};
     double granular_timeout_{0.0};
+    double drain_max_tilt_{0.0};
     PourBounds defaults_;
     PourBounds bounds_;
 };

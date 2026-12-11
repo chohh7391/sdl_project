@@ -33,7 +33,19 @@ rclcpp_action::GoalResponse FR5PourActionServer::handle_goal(
     const rclcpp_action::GoalUUID & /*uuid*/,
     std::shared_ptr<const PourAction::Goal> goal)
 {
-    if (!std::isfinite(goal->target_grams) || goal->target_grams <= 0.0) {
+    if (goal->mode != PourAction::Goal::MODE_TO_WEIGHT &&
+        goal->mode != PourAction::Goal::MODE_ALL) {
+        RCLCPP_ERROR(node_->get_logger(),
+            "[%s] Goal rejected: mode must be MODE_TO_WEIGHT (%u) or MODE_ALL (%u), got %u",
+            action_name_.c_str(), static_cast<unsigned>(PourAction::Goal::MODE_TO_WEIGHT),
+            static_cast<unsigned>(PourAction::Goal::MODE_ALL),
+            static_cast<unsigned>(goal->mode));
+        return rclcpp_action::GoalResponse::REJECT;
+    }
+    // Pouring everything out reads no scale: there is no amount to reach and
+    // no empty receiver to check, so neither number is looked at.
+    const bool drain = goal->mode == PourAction::Goal::MODE_ALL;
+    if (!drain && (!std::isfinite(goal->target_grams) || goal->target_grams <= 0.0)) {
         RCLCPP_ERROR(node_->get_logger(),
             "[%s] Goal rejected: target_grams must be a positive number, got %f",
             action_name_.c_str(), goal->target_grams);
@@ -43,11 +55,18 @@ rclcpp_action::GoalResponse FR5PourActionServer::handle_goal(
     // never a DEFAULT, because the controller checks the scale against this
     // number before it tilts and a guessed vessel weight would turn that check
     // into a coin toss.
-    if (!std::isfinite(goal->container_grams) || goal->container_grams < 0.0) {
+    // A little BELOW zero is legal too: the scale's zero drifts and it cannot be tared over
+    // RS232, so an empty vessel on the pan can read under zero (2026-12-10 run_05: -0.05 g
+    // with B on the pan, and the A -> B pour was rejected). The author: a small negative
+    // reading should just start the pour. It is taken as the zero it is (the pour measures
+    // from container_grams), so nothing is added to the pour.
+    constexpr double kZeroDriftGrams = 0.5;
+    if (!drain && (!std::isfinite(goal->container_grams) ||
+                   goal->container_grams < -kZeroDriftGrams)) {
         RCLCPP_ERROR(node_->get_logger(),
-            "[%s] Goal rejected: container_grams must be zero or positive, got %f. The scale "
-            "cannot be tared over RS232, so this is the only zero the pour has",
-            action_name_.c_str(), goal->container_grams);
+            "[%s] Goal rejected: container_grams must be at least -%.1f g (the scale's zero "
+            "drift), got %f. The scale cannot be tared over RS232, so this is the only zero "
+            "the pour has", action_name_.c_str(), kZeroDriftGrams, goal->container_grams);
         return rclcpp_action::GoalResponse::REJECT;
     }
     if (goal->material != PourAction::Goal::MATERIAL_LIQUID &&
@@ -160,8 +179,10 @@ void FR5PourActionServer::handle_accepted(const std::shared_ptr<PourGoalHandle> 
     goal_handle_ = goal_handle;
     const auto goal = goal_handle->get_goal();
 
-    bounds_.target_grams = goal->target_grams;
-    bounds_.container_grams = goal->container_grams;
+    const bool drain = goal->mode == PourAction::Goal::MODE_ALL;
+    bounds_.mode = goal->mode;
+    bounds_.target_grams = drain ? 0.0 : goal->target_grams;
+    bounds_.container_grams = drain ? 0.0 : goal->container_grams;
     bounds_.material = goal->material;
     bounds_.flow_index = goal->flow_index;
     // Left at zero on purpose when the goal does not set it: the material
@@ -170,8 +191,12 @@ void FR5PourActionServer::handle_accepted(const std::shared_ptr<PourGoalHandle> 
     // A granular bed pours from where a liquid has nearly finished (sugar from
     // ~0.72 rad, 2026-09-29), so its bound is its own when one is configured.
     const bool granular = goal->material == PourAction::Goal::MATERIAL_GRANULAR;
+    // Emptying the vessel tips it as far as it takes, which is past any pour
+    // to a weight.
     bounds_.max_tilt = or_default(goal->max_tilt,
-        granular && granular_max_tilt_ > 0.0 ? granular_max_tilt_ : defaults_.max_tilt);
+        drain && drain_max_tilt_ > 0.0
+            ? drain_max_tilt_
+            : granular && granular_max_tilt_ > 0.0 ? granular_max_tilt_ : defaults_.max_tilt);
     bounds_.tolerance = or_default(goal->tolerance, defaults_.tolerance);
     // And it takes longer: a bed that stops at the park has to be crept back
     // over its angle of repose before a trim pulse pours anything.
@@ -183,13 +208,21 @@ void FR5PourActionServer::handle_accepted(const std::shared_ptr<PourGoalHandle> 
     bounds_.grasp_marker = {goal->grasp_marker.x, goal->grasp_marker.y, goal->grasp_marker.z};
     bounds_.receiver_rim_center = goal->receiver_rim_center;
 
-    RCLCPP_INFO(node_->get_logger(),
-        "[%s] Pouring %.1f g of %s (flow_index %.2f) into a %.2f g vessel "
-        "(tol %.2f g, tilt <= %.3f rad, timeout %.0f s)",
-        action_name_.c_str(), bounds_.target_grams,
-        bounds_.material == PourAction::Goal::MATERIAL_GRANULAR ? "granular media" : "liquid",
-        bounds_.flow_index, bounds_.container_grams, bounds_.tolerance, bounds_.max_tilt,
-        bounds_.timeout);
+    if (drain) {
+        RCLCPP_INFO(node_->get_logger(),
+            "[%s] Pouring all the %s out, no scale (tilt <= %.3f rad, timeout %.0f s)",
+            action_name_.c_str(),
+            bounds_.material == PourAction::Goal::MATERIAL_GRANULAR ? "granular media" : "liquid",
+            bounds_.max_tilt, bounds_.timeout);
+    } else {
+        RCLCPP_INFO(node_->get_logger(),
+            "[%s] Pouring %.1f g of %s (flow_index %.2f) into a %.2f g vessel "
+            "(tol %.2f g, tilt <= %.3f rad, timeout %.0f s)",
+            action_name_.c_str(), bounds_.target_grams,
+            bounds_.material == PourAction::Goal::MATERIAL_GRANULAR ? "granular media" : "liquid",
+            bounds_.flow_index, bounds_.container_grams, bounds_.tolerance, bounds_.max_tilt,
+            bounds_.timeout);
+    }
     if (bounds_.receiver_rim_center.size() == 3) {
         RCLCPP_INFO(node_->get_logger(), "[%s] Receiver rim centre (%.4f, %.4f, %.4f) m",
             action_name_.c_str(), bounds_.receiver_rim_center[0],
@@ -231,11 +264,17 @@ bool FR5PourActionServer::succeed(double grams, double peak_tilt, double elapsed
     if (!control_running_ || !goal_handle_ || !goal_handle_->is_active()) {
         return false;
     }
-    RCLCPP_INFO(node_->get_logger(),
-        "[%s] Poured %.2f g in %.1f s, peak tilt %.1f deg, %d trim pulse(s), "
-        "tail measured at %.2f g",
-        action_name_.c_str(), grams, elapsed, peak_tilt * 180.0 / M_PI, trim_pulses,
-        measured_afterflow);
+    if (bounds_.mode == PourAction::Goal::MODE_ALL) {
+        RCLCPP_INFO(node_->get_logger(),
+            "[%s] Poured everything out in %.1f s, peak tilt %.1f deg (nothing weighed)",
+            action_name_.c_str(), elapsed, peak_tilt * 180.0 / M_PI);
+    } else {
+        RCLCPP_INFO(node_->get_logger(),
+            "[%s] Poured %.2f g in %.1f s, peak tilt %.1f deg, %d trim pulse(s), "
+            "tail measured at %.2f g",
+            action_name_.c_str(), grams, elapsed, peak_tilt * 180.0 / M_PI, trim_pulses,
+            measured_afterflow);
+    }
     result_msg_->is_completed = true;
     result_msg_->final_grams = grams;
     result_msg_->peak_tilt = peak_tilt;

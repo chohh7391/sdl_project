@@ -33,6 +33,33 @@ pouring_controller:
     # a hardware number. Run both here before choosing.
     law: phase_machine
 
+    # ---- pouring everything out (Pour.action MODE_ALL) ---------------------
+    # Round two's transfer B -> C empties B into C, which is not on the scale
+    # (author 2026-12-08: "B에 있는 걸 C로 모두 붓는 거라서 저울이 필요 없다고
+    # 가정"). A goal with mode MODE_ALL runs this instead of `law`: no scale,
+    # the vessel tipped at tilt_rate to end_tilt (the goal's max_tilt when it
+    # sets one; the lip path's last landing tilt caps either), held hold_sec for
+    # the last of it to run off the lip, and turned back at return_tilt_rate.
+    # It fails, still turning back, if the arm cannot reach end_tilt.
+    # NOT yet tuned on the rig: starting values, to be set with water.
+    drain:
+      tilt_rate: 0.1          # rad/s, 5.7 deg/s
+      end_tilt: 1.75          # rad, 100 deg from the carried attitude
+      hold_sec: 3.0
+      return_tilt_rate: 0.2   # rad/s
+      # The lip's height over the receiver's rim for a pour-all goal; 0 is
+      # geometry.lip_height (85 mm, which A -> B keeps). 75 mm since 2026-12-10,
+      # 10 mm lower at the author's call: round two's B -> C pour-all landed
+      # beyond C from 85 mm in run_09 (lip 20 mm in) and again in run_10 (5 mm in).
+      lip_height: 0.075
+      # Back from a pour-all straight up from where the lip poured (to the height
+      # it was brought in at), then across, instead of retracing the align -- which
+      # took the lip 15 mm back over C's near rim at the pouring height first, and
+      # the last drops ran down outside C (run_11, 2026-12-10; author: keep it over
+      # C, don't pull it back). Falls back to the retrace when something would still
+      # be at the rim up there.
+      lift_first: true
+
     # ---- where the weight comes from -------------------------------------
     # A neutral ScaleReading, not the scale driver's own WeightStamped:
     # hansung_scale has to keep building in a workspace that never
@@ -91,6 +118,13 @@ pouring_controller:
     # the pour instead.
     max_back_tilt: 0.3
     max_delta_q: 0.005
+    # The joint-space way back to where the goal started, when the path back
+    # could not be followed: all joints on one minimum-jerk profile, the one
+    # that moves most at no more than these [rad/s, rad/s^2]. Before
+    # 2026-12-07 each joint went at max_delta_q (0.625 rad/s) with no ramp,
+    # and a lost lip path dropped the wrist 0.2 m in 1.2 s.
+    return_joint_speed: 0.15
+    return_joint_accel: 0.3
     # How fast the tilt's rate may change [rad/s^2]. Every tilt goes through
     # it -- the law's and the way back -- so no move starts, stops or reverses
     # in one cycle: a retract reaches its 0.15 rad/s in 0.38 s and brakes into
@@ -231,7 +265,10 @@ pouring_controller:
       # grasp's axis.
       level:
         enabled: true
-        attitude_topic: /perception/object_pose/held_beaker/in_hand
+        # Empty since 2026-12-10 07:4x (the author: the pour started late): nothing publishes
+        # in_hand on this cell (above), so every pour waited vessel_pose_timeout (5 s) for it
+        # and then levelled by the grasp's axis anyway; empty skips the wait, same levelling.
+        attitude_topic: ""
         require_tag: false
         rate: 0.05
         max_correction: 0.26
@@ -293,7 +330,13 @@ pouring_controller:
       # under E's rim and its lip 5 mm outside it, and the author pulled E off
       # the pan rather than let them meet. At 75 the upright D's bottom stays
       # 5 mm above the rim.
-      lip_height: 0.075
+      #
+      # 85 mm since 2026-12-09, 10 mm higher at the author's call: the A -> B
+      # 10 g pour (round two, run_01, 9.92 g) came down "아슬아슬" over B on the
+      # pan, and C at the stir spot now stands on a ~10 mm foam pad.
+      # 90 mm since 2026-12-10 08:0x (was 85): run_18's A -> B 40 g pressed B down (+7.88 g jump, the
+      # pour aborted); the author: "내리는 정도를 좀 줄여야 돼 ... 5mm 더 올리도록 해". B -> C keeps drain.lip_height.
+      lip_height: 0.090
       # 20 mm since 2026-10-01 (was 12), at the operator's call: in the
       # 2026-09-30 pours (10/30/50 g) the lip poured 12.7-13.2 mm short of the
       # receiver's centre, on the near side, and 0.6-1.3 mm off its line --
@@ -301,9 +344,19 @@ pouring_controller:
       # controller measured. The gap to the jaws and the wall still holds it
       # out wherever they would meet the rim. A granular pour has its own,
       # granular.lip_inset.
-      lip_inset: 0.020
+      #
+      # 5 mm since 2026-12-10, 15 mm further back at the author's call, for
+      # A -> B and B -> C alike: round two's run_09 B -> C pour-all (water,
+      # ~30 g, lip 85 mm over C's rim at (0.4487, 0.0511), started 20 mm past
+      # the near rim, heading -86 deg, tipped to 100.3 deg) landed beyond C's
+      # far rim, on the table. The perceived C matched where rearrange had put
+      # it to 1.5 mm.
+      lip_inset: 0.005
       lip_gap: 0.005
-      landing_margin: 0.005
+      # How far inside the rim the lip must be for what pours to count as
+      # landing; the controller needs it below lip_inset. 3 mm since 2026-12-10
+      # (was 5) so that lip_inset could go to 5 mm.
+      landing_margin: 0.003
       # Held too low, the jaw below the lip keeps it outside the rim until late
       # in the tilt, and a fuller beaker starts pouring before then -- onto the
       # rim. The lip is lifted until the stream lands inside from this tilt on:

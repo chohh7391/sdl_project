@@ -79,6 +79,7 @@ class PourActionBehavior(BaseActionBehavior):
         pour_direction: int = 0,
         pour_reference_joints: list = None,
         receiver_rim_center: list = None,
+        pour_all: bool = False,
         blackboard_namespace: str = TASK_NAMESPACE,
         timeout_sec: float = DEFAULT_TIMEOUT_SEC,
     ):
@@ -100,6 +101,16 @@ class PourActionBehavior(BaseActionBehavior):
         self.action_name = pour_action_name(controller_name)
         self.controller_name = controller_name
 
+        # Pouring everything out reads no scale: there is no amount and no
+        # empty vessel, and neither may be asked for.
+        self.pour_all = bool(pour_all)
+        if self.pour_all:
+            if target_grams_key is not None or container_grams_key is not None:
+                raise ValueError(
+                    f'[{name}] pour_all reads no scale: give neither target_grams_key nor '
+                    'container_grams_key')
+            target_grams = 0.0 if target_grams is None else target_grams
+            container_grams = 0.0 if container_grams is None else container_grams
         if (target_grams is None) == (target_grams_key is None):
             raise ValueError(
                 f"[{name}] give exactly one of target_grams (a literal, fixed when the tree "
@@ -186,6 +197,7 @@ class PourActionBehavior(BaseActionBehavior):
             return
 
         goal = Pour.Goal()
+        goal.mode = Pour.Goal.MODE_ALL if self.pour_all else Pour.Goal.MODE_TO_WEIGHT
         goal.target_grams = float(target)
         goal.container_grams = float(container)
         goal.material = MATERIALS[self.material]

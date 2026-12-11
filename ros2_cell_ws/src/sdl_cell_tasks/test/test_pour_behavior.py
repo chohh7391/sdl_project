@@ -172,3 +172,24 @@ def test_a_finished_run_leaves_nothing_for_the_next_one_to_read():
     assert pour.send_goal_future is None
     assert pour.get_result_future is None
     assert pour.goal_handle is None
+
+
+def test_pour_all_sends_mode_all_and_needs_no_amount_or_vessel():
+    # Pouring everything out reads no scale, so there is neither an amount to
+    # reach nor an empty vessel to check -- and a key for either is refused.
+    py_trees.blackboard.Blackboard.clear()
+    pour = PourActionBehavior('pour', CONTROLLER, pour_all=True)
+    pour.node = _SilentNode()
+    sent = []
+    pour.send_action_goal = sent.append
+    pour.initialise()
+    assert len(sent) == 1
+    assert sent[0].mode == Pour.Goal.MODE_ALL
+    assert sent[0].target_grams == 0.0 and sent[0].container_grams == 0.0
+    with pytest.raises(ValueError, match='pour_all'):
+        PourActionBehavior('pour', CONTROLLER, pour_all=True, container_grams_key='vessel')
+    by_weight = behaviour()
+    by_weight.node = _SilentNode()
+    by_weight.send_action_goal = sent.append
+    by_weight.initialise()
+    assert sent[-1].mode == Pour.Goal.MODE_TO_WEIGHT

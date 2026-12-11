@@ -27,11 +27,13 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <limits>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "sdl_pour_controller/pour/drain_law.hpp"
 #include "sdl_pour_controller/pour/flow_model.hpp"
 #include "sdl_pour_controller/pour/material_profile.hpp"
 #include "sdl_pour_controller/pour/pour_planner.hpp"
@@ -2260,4 +2262,167 @@ TEST(PourPlanner, AGranularSeekCrossesItsReposeAngleAtTheTiltRate)
     EXPECT_NEAR(b.delivered, 20.0, 1.5);
     // 0.35 -> 0.85 rad at salt's 0.35 rad/s instead of its 0.10.
     EXPECT_LT(b.seconds, a.seconds - 3.0) << a.seconds << " s plain, " << b.seconds << " s";
+}
+
+// ---- DrainLaw: pour everything out, no scale ----
+
+namespace pour = sdl_pour_controller::pour;
+
+namespace {
+
+struct DrainRun {
+    pour::PourCommand last;
+    double seconds{0.0};
+    double peak{0.0};
+    double fastest{0.0};
+    bool asked_shake{false};
+};
+
+//: Integrates the law's command the way the controller does when the arm keeps
+//: up: at most |tilt_rate| a step, and not past target_tilt. `reach` is where
+//: the arm stops tipping; `cancel_at` cancels the goal then.
+DrainRun run_drain(pour::DrainLaw & law, const pour::PourRequest & request,
+                   double reach = std::numeric_limits<double>::infinity(),
+                   double cancel_at = -1.0, double scale_grams = 123.0)
+{
+    constexpr double dt = 0.008;
+    DrainRun run;
+    law.begin(request, 0.0);
+    double tilt = 0.0;
+    double now = 0.0;
+    bool blocked = false;
+    for (int i = 0; i < 200000; ++i) {
+        if (cancel_at >= 0.0 && now >= cancel_at) {
+            law.cancel();
+        }
+        pour::PourObservation obs;
+        obs.now = now;
+        obs.has_reading = true;
+        obs.scale_fresh = true;
+        obs.grams = scale_grams;
+        obs.tilt = tilt;
+        obs.reach = blocked ? reach : std::numeric_limits<double>::infinity();
+        run.last = law.update(obs);
+        if (run.last.finished) {
+            break;
+        }
+        run.asked_shake = run.asked_shake || run.last.shake_amplitude > 0.0;
+        run.fastest = std::max(run.fastest, std::abs(run.last.tilt_rate));
+        double step = run.last.tilt_rate * dt;
+        if (std::isfinite(run.last.target_tilt)) {
+            step = std::min(step, run.last.target_tilt - tilt);
+        }
+        tilt += step;
+        if (tilt >= reach) {
+            tilt = reach;
+            blocked = true;
+        }
+        run.peak = std::max(run.peak, tilt);
+        now += dt;
+    }
+    run.seconds = now;
+    return run;
+}
+
+pour::DrainConfig drain_config()
+{
+    pour::DrainConfig config;
+    config.tilt_rate = 0.1;
+    config.end_tilt = 1.75;
+    config.hold_sec = 3.0;
+    config.return_tilt_rate = 0.2;
+    return config;
+}
+
+}  // namespace
+
+TEST(DrainLaw, RefusesABadConfiguration)
+{
+    pour::DrainLaw law;
+    std::string why;
+    auto config = drain_config();
+    config.tilt_rate = 0.0;
+    EXPECT_FALSE(law.configure(config, why));
+    EXPECT_NE(why.find("drain.tilt_rate"), std::string::npos) << why;
+    config = drain_config();
+    config.hold_sec = -1.0;
+    EXPECT_FALSE(law.configure(config, why));
+    config = drain_config();
+    config.end_tilt = 4.0;
+    EXPECT_FALSE(law.configure(config, why));
+    EXPECT_TRUE(law.configure(drain_config(), why)) << why;
+}
+
+TEST(DrainLaw, TipsToTheEndAtItsRateHoldsAndFinishesWithoutAWeight)
+{
+    pour::DrainLaw law;
+    std::string why;
+    ASSERT_TRUE(law.configure(drain_config(), why)) << why;
+    pour::PourRequest request;
+    request.max_tilt = 1.6;
+    request.timeout = 120.0;
+    const DrainRun run = run_drain(law, request);
+    ASSERT_TRUE(run.last.finished);
+    EXPECT_TRUE(run.last.success) << run.last.message;
+    EXPECT_NEAR(run.peak, 1.6, 1e-9);
+    EXPECT_NEAR(run.fastest, 0.1, 1e-12);
+    // 1.6 rad at 0.1 rad/s, then the 3 s hold.
+    EXPECT_NEAR(run.seconds, 16.0 + 3.0, 0.05);
+    EXPECT_FALSE(run.asked_shake);
+    // It never read the scale's 123 g, and says so.
+    EXPECT_TRUE(std::isnan(law.report().poured_grams));
+    EXPECT_TRUE(std::isnan(law.baseline_grams()));
+    EXPECT_DOUBLE_EQ(law.return_tilt_rate(), 0.2);
+}
+
+TEST(DrainLaw, AGoalsRateCapsItAndAMissingBoundFallsBackToEndTilt)
+{
+    pour::DrainLaw law;
+    std::string why;
+    ASSERT_TRUE(law.configure(drain_config(), why)) << why;
+    pour::PourRequest request;
+    request.max_tilt_rate = 0.05;
+    request.max_tilt = 0.0;
+    const DrainRun run = run_drain(law, request);
+    EXPECT_TRUE(run.last.success) << run.last.message;
+    EXPECT_NEAR(run.fastest, 0.05, 1e-12);
+    EXPECT_NEAR(run.peak, 1.75, 1e-9);
+    // A goal rate above the configured one does not raise it.
+    request.max_tilt_rate = 0.5;
+    request.max_tilt = 1.0;
+    EXPECT_NEAR(run_drain(law, request).fastest, 0.1, 1e-12);
+}
+
+TEST(DrainLaw, AnArmThatCannotReachTheEndTiltFails)
+{
+    pour::DrainLaw law;
+    std::string why;
+    ASSERT_TRUE(law.configure(drain_config(), why)) << why;
+    pour::PourRequest request;
+    request.max_tilt = 1.75;
+    const DrainRun run = run_drain(law, request, 1.2);
+    ASSERT_TRUE(run.last.finished);
+    EXPECT_FALSE(run.last.success);
+    EXPECT_NE(run.last.message.find("reaches only"), std::string::npos) << run.last.message;
+    EXPECT_NEAR(run.peak, 1.2, 1e-9);
+}
+
+TEST(DrainLaw, TimesOutOnTheWayDownAndHonoursACancel)
+{
+    pour::DrainLaw law;
+    std::string why;
+    ASSERT_TRUE(law.configure(drain_config(), why)) << why;
+    pour::PourRequest request;
+    request.max_tilt = 1.75;
+    request.timeout = 5.0;
+    DrainRun run = run_drain(law, request);
+    EXPECT_FALSE(run.last.success);
+    EXPECT_NE(run.last.message.find("timed out"), std::string::npos) << run.last.message;
+    EXPECT_NEAR(run.peak, 0.5, 0.01);
+
+    request.timeout = 0.0;
+    run = run_drain(law, request, std::numeric_limits<double>::infinity(), 2.0);
+    EXPECT_FALSE(run.last.success);
+    EXPECT_NE(run.last.message.find("cancelled"), std::string::npos) << run.last.message;
+    EXPECT_NEAR(run.seconds, 2.0, 0.01);
 }

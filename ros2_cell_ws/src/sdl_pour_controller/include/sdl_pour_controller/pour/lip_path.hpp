@@ -183,6 +183,13 @@ public:
     [[nodiscard]] double align_length() const { return align_length_; }
     //: EE pose `s` metres along the alignment, orientation unchanged.
     [[nodiscard]] Eigen::Isometry3d ee_pose_aligning(double s) const;
+    //: For the way back after an upright pour: replace the alignment with
+    //: lip start -> above the lip at `inset_now`, at the start height -> the lip at
+    //: `inset_now` (walked backwards, straight up first, then across). Only when
+    //: the start is higher than the hold height and, up there, every modelled
+    //: point of the vessel and hand clears the rim by `gap`; false otherwise,
+    //: and the alignment is left as it was.
+    bool lift_first_return(double inset_now);
 
     //: The furthest in the lip may be at `tilt` [m]; `inset` when nothing is
     //: in the way. The path the controller follows.

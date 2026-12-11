@@ -25,6 +25,7 @@
 #include <geometry_msgs/msg/pose_stamped.hpp>
 
 #include "cho_controller_fr5/base_controller.hpp"
+#include "sdl_pour_controller/pour/drain_law.hpp"
 #include "sdl_pour_controller/pour/level.hpp"
 #include "sdl_pour_controller/pour/lip_path.hpp"
 #include "sdl_pour_controller/pour/material_profile.hpp"
@@ -249,6 +250,8 @@ private:
     [[nodiscard]] double pour_speed_limit(double dt) const;
     void begin_untilt(bool succeeded, const std::string & reason);
     void finish();
+    //: Times the Return from q_ref_ to q_start_ (return_joint_speed_/accel_).
+    void plan_return();
 
     std::shared_ptr<FR5PourActionServer> action_server_;
 
@@ -272,6 +275,12 @@ private:
     //: The lip's height above the receiver's rim for a granular pour [m]; 0
     //: is geometry.lip_height, the liquid's.
     double granular_lip_height_{0.0};
+    //: The lip's height above the receiver's rim for a pour-all goal (MODE_ALL,
+    //: no scale) [m]; 0 is geometry.lip_height.
+    double drain_lip_height_{0.0};
+    //: After a pour-all, leave the receiver straight up from where the lip
+    //: poured before moving back, instead of retracing the align.
+    bool drain_lift_first_{false};
     //: How far inside the receiver's near rim a granular pour's lip may come
     //: [m]; 0 is geometry.lip_inset, the liquid's.
     double granular_lip_inset_{0.0};
@@ -291,6 +300,12 @@ private:
     double max_back_tilt_{0.3};
     double weight_tolerance_{0.5};
     double max_delta_q_{0.005};
+    //: The joint-space way back to where the goal started (Return): every
+    //: joint on one minimum-jerk profile, so they start, stop and arrive
+    //: together, the one that moves most at no more than return_joint_speed_
+    //: [rad/s] and return_joint_accel_ [rad/s^2].
+    double return_joint_speed_{0.15};
+    double return_joint_accel_{0.3};
     //: Bound on how fast the tilt's rate may change [rad/s^2]. Every tilt the
     //: pour makes -- the law's, and the way back to the carried attitude --
     //: goes through tilt_ramp_ with it.
@@ -365,7 +380,15 @@ private:
     //: first switches `law` on the robot. law_ points at the one selected.
     pour::PourPlanner planner_;
     pour::ShapingPourLaw shaping_;
+    //: The pour-everything law, for a goal with mode MODE_ALL. It reads no
+    //: scale; `law` picks which of the other two runs a goal that pours to a
+    //: weight.
+    pour::DrainLaw drain_;
+    pour::DrainConfig drain_config_;
+    //: Whichever law the goal running now uses: configured_law_ for a pour to
+    //: a weight, drain_ for a pour of everything.
     pour::PourLaw * law_{nullptr};
+    pour::PourLaw * configured_law_{nullptr};
     std::string law_name_{"phase_machine"};
     pour::ShapingConfig shaping_config_;
 
@@ -428,6 +451,12 @@ private:
     double quiet_since_{0.0};
     double measure_started_{0.0};
     Eigen::VectorXd q_start_;
+    //: The Return under way: where it set out from, how long it takes and how
+    //: far into it the command is. Planned on its first cycle.
+    bool return_planned_{false};
+    Eigen::VectorXd return_from_;
+    double return_duration_{0.0};
+    double return_elapsed_{0.0};
     double align_s_{0.0};
     pour::Ramp align_ramp_;
     //: How far past the receiver's near rim the lip is being held. Lags the

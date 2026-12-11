@@ -58,6 +58,7 @@ add_library(${PROJECT_NAME} SHARED
     src/pour/pour_types.cpp
     src/pour/scale_filter.cpp
     src/pour/shaping_law.cpp
+    src/pour/drain_law.cpp
     src/servers/pour_action_server.cpp
 )
 target_include_directories(${PROJECT_NAME} PUBLIC
@@ -111,6 +112,7 @@ if(BUILD_TESTING)
         src/pour/pour_types.cpp
         src/pour/scale_filter.cpp
         src/pour/shaping_law.cpp
+        src/pour/drain_law.cpp
     )
     target_include_directories(test_pour PRIVATE include test)
 

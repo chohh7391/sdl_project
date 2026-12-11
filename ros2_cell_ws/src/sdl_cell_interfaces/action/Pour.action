@@ -6,6 +6,23 @@
 # caller with no opinion about tilt rates does not have to invent one.
 float64 target_grams
 
+# What the goal is for.
+#
+#   MODE_TO_WEIGHT (the default)  pour until the scale says target_grams.
+#   MODE_ALL                      pour everything out: the scale is not read,
+#                                 so target_grams and container_grams are not
+#                                 looked at and may be left at 0. The vessel is
+#                                 tipped at the controller's drain.tilt_rate
+#                                 (max_tilt_rate caps it) to max_tilt -- or
+#                                 drain.end_tilt when the goal leaves it at 0 --
+#                                 held there drain.hold_sec, and turned back.
+#                                 final_grams is NaN: nothing was weighed. The
+#                                 goal fails, still turning the vessel back, if
+#                                 the arm cannot reach that tilt.
+uint8 MODE_TO_WEIGHT=0
+uint8 MODE_ALL=1
+uint8 mode
+
 # What the scale reads with the EMPTY receiving vessel on it.
 #
 # The indicator is read-only -- its RS232 port accepts nothing, so it cannot be
