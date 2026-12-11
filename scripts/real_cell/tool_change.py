@@ -132,6 +132,7 @@ def save_rack(path, rack):
 
 #: At the docked pose already, within this on every joint [rad]: undock pulses where it stands.
 AT_DOCKED = 0.002
+RESUME_TOL = 0.01   # rad: --resume-out's check that the arm stands where the last leg ended
 
 
 def leg_list(slot, key):
@@ -283,8 +284,22 @@ class Cell:
             raise RuntimeError('no /robot_description')
         return self.urdf
 
-    def trajectory_controller(self):
-        """Make the trajectory controller the one driving the arm."""
+    def trajectory_controller(self, attempts=3):
+        """Make the trajectory controller the one driving the arm.
+
+        A switch that fails is tried again after a second, up to `attempts` times:
+        "could not switch ... (active: [])" came up now and then at a command's start
+        (the controller list read back empty), and the retry always went through.
+        Nothing moves on a failed switch."""
+        for attempt in range(attempts):
+            try:
+                return self._switch_to_jtc()
+            except RuntimeError:
+                if attempt == attempts - 1:
+                    raise
+                time.sleep(1.0)
+
+    def _switch_to_jtc(self):
         _, ListControllers, SwitchController, _, _ = self.types
         if not self.list.wait_for_service(timeout_sec=5.0):
             raise RuntimeError('no /controller_manager/list_controllers')
@@ -323,9 +338,18 @@ class Cell:
             # be positive (0 is rejected): no faster than `speed` on the joint
             # that moves furthest, as the direct move below.
             goal.duration_sec = max(2.0, max(abs(a - b) for a, b in zip(q0, joints)) / speed)
-            h = self.wait(self.moveit.send_goal_async(goal), 10.0)
-            if h is None or not h.accepted:
-                raise RuntimeError('MoveIt refused the joint goal')
+            # Right after a controller switch the bridge refuses goals until it sees the
+            # trajectory controller active ("static floor planning scene is not ready",
+            # ~0.4 s on 2026-12-06 after a replay parked the arm on another controller).
+            # A refused goal moves nothing, so ask again for up to 5 s.
+            deadline = time.time() + 5.0
+            while True:
+                h = self.wait(self.moveit.send_goal_async(goal), 10.0)
+                if h is not None and h.accepted:
+                    break
+                if time.time() > deadline:
+                    raise RuntimeError('MoveIt refused the joint goal')
+                time.sleep(0.5)
             res = self.wait(h.get_result_async(), 120.0)
             if res is None or not res.result.is_completed:
                 raise RuntimeError('MoveIt joint move failed: %s' % (res.result.message if res else 'timeout'))
@@ -390,17 +414,32 @@ class Cell:
 
 
 # --------------------------------------------------------------------------- commands
-def couple(cell, model, data, fid, rack, name, lock, speed, log, command):
+def couple(cell, model, data, fid, rack, name, lock, speed, log, command, out_legs=None, resume_out=None):
     """Undock (lock) or dock (release) at one slot.
 
     The flange comes in the way it is loaded (empty for undock: the approach;
     loaded for dock: the entry, else the exit), pulses, and leaves the way it is
-    then loaded (the exit; the approach)."""
+    then loaded (the exit; the approach).
+
+    out_legs N: leave by only the first N legs of the way out and stop there (the author
+    2026-12-10: lock, lift the 4 mm off the seat, stop to plug in the gripper cable; and
+    release, then stop before lifting (N = 0) to unplug it).
+    resume_out K: the pulse is done and the arm stands where leg K-1 of the way out ends
+    (K = 1: where it pulsed, docked; checked); no way in, no pulse, only legs K.. of the way
+    out."""
     slot = rack['slots'][name]
     approach, exit_, entry, press, leave = describe(model, data, fid, name, slot)
     way_in, way_out = (approach, exit_) if lock else (entry, leave)
     key_in = 'approach' if lock else ('entry' if slot.get('entry') else 'exit')
     key_out = 'exit' if lock else ('leave' if slot.get('leave') else 'approach')
+    n_out = len(way_out)
+    if out_legs is not None and not 0 <= out_legs <= n_out:
+        raise RuntimeError('--out-legs %d: the %s of %s has %d legs' % (out_legs, key_out, name, n_out))
+    if resume_out is not None and not 1 <= resume_out <= n_out:
+        raise RuntimeError('--resume-out %d: the %s of %s has %d legs (resume at 1..%d)'
+                           % (resume_out, key_out, name, n_out, n_out))
+    if resume_out == 1 and lock and press is not None:
+        raise RuntimeError('--resume-out 1: %s is pressed when it locks; resume after the unpress' % name)
 
     def line(points, mm, step):
         t = flange_path.cosine_times(mm / 1000.0, len(points), speed)
@@ -408,6 +447,19 @@ def couple(cell, model, data, fid, rack, name, lock, speed, log, command):
         log.row(command, name, step, True, '%.0f mm in %.1f s' % (mm, t[-1]))
 
     cell.trajectory_controller()
+    if resume_out is not None:
+        stop = way_out[resume_out - 2][0][-1] if resume_out >= 2 else slot['docked']
+        where = 'out leg %d ends' % (resume_out - 1) if resume_out >= 2 else 'it pulsed (docked)'
+        off = max(abs(a - b) for a, b in zip(cell.current(), stop))
+        if off > RESUME_TOL:
+            raise RuntimeError('--resume-out %d: the arm is %.4f rad from where %s (> %.3f); '
+                               'nothing moved' % (resume_out, off, where, RESUME_TOL))
+        log.row(command, name, 'resume', True, 'where %s (%.4f rad off)' % (where, off))
+        for k in range(resume_out - 1, n_out):
+            leg, n = way_out[k]
+            line(leg, 1000 * n, 'out leg %d (%s)' % (k + 1, key_out))
+        log.row(command, name, 'out', True, 'the flange %s' % ('carries the tool' if lock else 'is empty'))
+        return True
     off = max(abs(a - b) for a, b in zip(cell.current(), slot['docked']))
     if lock and off <= AT_DOCKED:
         log.row(command, name, 'in', True, 'already docked (%.4f rad off): no way in' % off)
@@ -428,9 +480,16 @@ def couple(cell, model, data, fid, rack, name, lock, speed, log, command):
     time.sleep(rack['settle_s'])
     if pressed:
         line(list(reversed(press)), 1000 * float(slot['press']), 'unpress')
-    for k, (leg, n) in enumerate(way_out):
+    for k, (leg, n) in enumerate(way_out[:out_legs]):
         line(leg, 1000 * n, 'out leg %d (%s)' % (k + 1, key_out))
+    if out_legs is not None and out_legs < n_out:
+        log.row(command, name, 'stop', True, '%s (%s, %d legs): %s; --resume-out %d goes on'
+                % ('after out leg %d' % out_legs if out_legs else 'before the first out leg', key_out, n_out,
+                   'the tool is still in the rack' if lock else 'the released tool is in the rack, the flange '
+                   'still at it', out_legs + 1))
+        return False
     log.row(command, name, 'out', True, 'the flange %s' % ('carries the tool' if lock else 'is empty'))
+    return True
 
 
 def go_home(cell, rack, log, command):
@@ -474,6 +533,14 @@ def main():
                          ' faster than this [rad/s] (default: the slot\'s joint_speed, else 0.25);'
                          ' the bringup\'s MoveIt scaling may still slow it')
     ap.add_argument('--home', action='store_true', help='dock/undock/change: end at the registry\'s task home')
+    ap.add_argument('--out-legs', type=int, default=None, metavar='N',
+                    help='undock/dock (change: its dock half): leave by only the first N legs of the way out and '
+                         'stop at the rack (undock 1 = locked and 4 mm off the seat; dock 0 = released, before '
+                         'lifting); not with --home')
+    ap.add_argument('--resume-out', type=int, default=None, metavar='K',
+                    help='undock/dock (change: its dock half): the pulse is done and the arm stands where out leg '
+                         'K-1 ends (K = 1: where it pulsed), as an --out-legs K-1 run left it: run out legs K.. '
+                         'only, no way in, no pulse (change then takes TO); with --home as usual')
     ap.add_argument('--dry-run', action='store_true', help='plan and print, move nothing')
     ap.add_argument('--offline', action='store_true', help='plan on the xacro description, no robot')
     # argparse takes "-0.076,0,0" for an option (it only knows plain negative numbers), so
@@ -494,6 +561,10 @@ def main():
             'dock': 1, 'undock': 1, 'change': 2}[a.command]
     if len(a.slots) != need:
         ap.error('%s takes %d argument(s)' % (a.command, need))
+    if (a.out_legs is not None or a.resume_out is not None) and a.command not in ('undock', 'dock', 'change'):
+        ap.error('--out-legs / --resume-out are for undock, dock and change (its dock half)')
+    if a.out_legs is not None and (a.home or a.resume_out is not None):
+        ap.error('--out-legs stops with the tool still in the rack: not with --home or --resume-out')
     if a.command == 'goto':
         if a.slots[1] not in ('approach', 'exit', 'entry', 'leave'):
             ap.error('goto SLOT approach|exit|entry|leave')
@@ -623,12 +694,16 @@ def main():
             return 0
         if a.command == 'show' or a.dry_run:
             return 0 if show(model, data, fid, rack, a.slots or sorted(rack['slots'])) else 1
+        part = dict(out_legs=a.out_legs, resume_out=a.resume_out)
         if a.command == 'dock':
-            couple(cell, model, data, fid, rack, a.slots[0], False, line_speed, log, 'dock')
+            couple(cell, model, data, fid, rack, a.slots[0], False, line_speed, log, 'dock', **part)
         elif a.command == 'undock':
-            couple(cell, model, data, fid, rack, a.slots[0], True, line_speed, log, 'undock')
+            couple(cell, model, data, fid, rack, a.slots[0], True, line_speed, log, 'undock', **part)
         else:
-            couple(cell, model, data, fid, rack, a.slots[0], False, line_speed, log, 'change')
+            # --out-legs / --resume-out act on the first half (the dock of FROM): change ag95 stir_rod
+            # --out-legs 0 releases the AG-95 and stops; --resume-out 1 leaves it, then takes TO.
+            if not couple(cell, model, data, fid, rack, a.slots[0], False, line_speed, log, 'change', **part):
+                return 0
             line_speed, cell.joint_speed = speeds(a.slots[1])
             couple(cell, model, data, fid, rack, a.slots[1], True, line_speed, log, 'change')
         if a.home:

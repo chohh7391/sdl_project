@@ -19,6 +19,17 @@ for each plan reports:
     not modelled anywhere (here: a sphere at the camera and a 25 mm post under
     it, APPROXIMATE).
 
+  * along the path: the AG-95 body's least clearance to the standing cameras and
+    their stands (its axis, flange face to jaw tips, less an approximate 48 mm half
+    width): the camera box is not the only thing that can reach a stand.
+
+  * at the pour: how far the pour controller can tip D about its lip from the
+    plan's handover before a joint reaches its limit. The controller's own
+    geometry (pouring_controller.yaml: grasp depth, vessel and receiver sizes,
+    lip height, gap and inset, max_tilt, its 0.01 rad limit margin), the receiver
+    rim and D's bottom from the plan's _cell.yaml. On 2026-12-07 seed 5 stopped
+    at 40 deg with j1 at its upper limit and the pour failed; this predicts 41.
+
 By default the path is the grasp-only trial's (sdl_grasp_trial): the reach up
 to the close, then the same reach backwards. --full checks the whole plan.
 
@@ -42,6 +53,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 EXTRINSICS = os.path.join(ROOT, "ros2_cell_ws/src/sdl_cell_bringup/config/real/camera_extrinsics.yaml")
+POUR_YAML = os.path.join(ROOT, "ros2_cell_ws/src/sdl_cell_bringup/config/real/pouring_controller.yaml")
 sys.path.insert(0, HERE)
 
 #: hardware/d435_ring_mount/README.md, mount frame (origin on the flange face's axis,
@@ -59,6 +71,10 @@ BEAKER_R, BEAKER_H = 0.027, 0.070
 GRID_M = 0.005
 JOINTS = ["j1", "j2", "j3", "j4", "j5", "j6"]
 FINGER_OPEN, FINGER_ON_BEAKER = 0.0475, 0.027
+#: The AG-95 itself, for the standing cameras the planner does not model: its axis from
+#: the flange face to the jaw tips (author's ruler 2026-12-06: tips ~0.300 below wrist3),
+#: with a half width of 0.048 (the 95 mm body; APPROXIMATE, not measured on this unit).
+AG95_AXIS_M, AG95_HALF_M = (FLANGE_FACE_Z, 0.300), 0.048
 
 
 def camera_azimuth_deg():
@@ -70,7 +86,17 @@ def camera_azimuth_deg():
     raise SystemExit("no wrist entry in %s" % EXTRINSICS)
 
 
+#: SDL_SIDE_CAMS_COLLIDE=1: count side_1 / side_2 (cameras and stands, at camera_extrinsics.yaml)
+#: as obstacles. Off by default since 2026-12-09: the author perceives with the wrist camera only
+#: for now and will mount the side cameras up out of the arm's way for the real runs
+#: ("camera side1, 2에 대한 collision을 빼버려"); turn it back on once they are re-calibrated there.
+SIDE_CAMS_COLLIDE = os.environ.get("SDL_SIDE_CAMS_COLLIDE", "") == "1"
+
+
 def side_cameras():
+    """side_1 / side_2 positions, or none when they are not obstacles (SIDE_CAMS_COLLIDE)."""
+    if not SIDE_CAMS_COLLIDE:
+        return {}
     out = {}
     for t in yaml.safe_load(open(EXTRINSICS))["transforms"]:
         if t["name"] in ("side_1", "side_2"):
@@ -206,6 +232,97 @@ def plate_bearing(meta, env):
     return None
 
 
+#: pouring_controller.cpp joints_at_limits(): a joint this close to a limit is at it [rad].
+LIMIT_MARGIN = 0.01
+#: --limit-margin [rad]: the margin the reach is judged with, if more than the controller's. The
+#: author (2026-12-09): a pour that doesn't make it within the planner's 0.1 rad doesn't make it.
+REACH_LIMIT_MARGIN = None
+
+
+#: --max-tilt [rad]: how far to try the tilt, in place of the liquid pour's max_tilt (69 deg). A
+#: pour-all drains toward drain.end_tilt (100 deg), so its reach is wanted past 69 (2026-12-09).
+MAX_TILT_OVERRIDE = None
+#: --drain: the goal is a pour-all, so the lip is held at drain.lip_height (when set) in place of
+#: geometry.lip_height, as the controller does (2026-12-10).
+DRAIN = False
+
+
+def pour_settings():
+    """The real pour controller's geometry (pouring_controller.yaml)."""
+    p = yaml.safe_load(open(POUR_YAML))["pouring_controller"]["ros__parameters"]
+    g = p["geometry"]
+    drain_h = float((p.get("drain") or {}).get("lip_height", 0.0) or 0.0)
+    lip_h = drain_h if DRAIN and drain_h > 0.0 else g["lip_height"]
+    return dict(depth=g["grasp_depth"], vr=g["vessel_radius"], vh=g["vessel_height"],
+                rr=g["receiver_radius"], lip_h=lip_h, gap=g["lip_gap"], inset=g["lip_inset"],
+                max_tilt=MAX_TILT_OVERRIDE if MAX_TILT_OVERRIDE else p["max_tilt"])
+
+
+def pour_reach(model, data, fid, q_hand, q_grasp, marker, rim, cfg, step_deg=1.0):
+    """How far the pour controller can tip D about its lip from the plan's handover.
+
+    Its sequence, as it logs it: D's axis from the grasp (grasp_depth along the
+    tool axis) and its bottom from the marker; the lip on D's rim toward the
+    fingertips (liquid.tilt_about: fingertips); an align that puts the lip
+    lip_gap short of the receiver's near rim and lip_height above it, the
+    orientation kept; then the tilt about the lip, the lip moving in to lip_inset
+    at max_tilt. Each step is solved from the one before (damped least squares,
+    the limits less LIMIT_MARGIN); the reach is the last tilt it followed within
+    the controller's ik_tolerance (2 mm, 0.004 rad). Run 1 of 2026-12-07 (seed 5)
+    matched to ~2 mrad at the tilt's start and to 1 deg at the block (j1).
+    Returns (reach rad, joints at a limit there, heading deg).
+    """
+    import pinocchio as pin
+    import flange_path
+    vdx = [model.joints[model.getJointId(j)].idx_v for j in JOINTS]
+    margin = REACH_LIMIT_MARGIN if REACH_LIMIT_MARGIN is not None else LIMIT_MARGIN
+    lo = model.lowerPositionLimit[:6] + margin
+    hi = model.upperPositionLimit[:6] - margin
+    up = np.array([0.0, 0.0, 1.0])
+
+    def fk(q):
+        return flange_path.fk(model, data, fid, q)
+
+    def ik(q0, target, iterations):
+        q = np.array(q0, float)
+        for _ in range(iterations):
+            qq, T = fk(q)
+            err = pin.log6(T.actInv(target)).vector
+            if np.linalg.norm(err) < 1e-5:
+                break
+            J = pin.computeFrameJacobian(model, data, qq, fid, pin.LOCAL)[:, vdx]
+            q = np.clip(q + np.clip(J.T @ np.linalg.solve(J @ J.T + 1e-4 * np.eye(6), err), -0.05, 0.05), lo, hi)
+        err = pin.log6(fk(q)[1].actInv(target)).vector
+        return q, np.linalg.norm(err[:3]) <= 0.002 and np.linalg.norm(err[3:]) <= 0.004
+
+    _, Tg = fk(q_grasp)
+    jaw_h = (Tg.translation + cfg["depth"] * Tg.rotation[:, 2])[2] - marker[2]
+    _, Th = fk(q_hand)
+    a = Th.rotation[:, 2]
+    h = np.array([a[0], a[1], 0.0]) / max(np.linalg.norm(a[:2]), 1e-9)
+    lip = Th.translation + cfg["depth"] * a + (cfg["vh"] - jaw_h) * up + cfg["vr"] * h
+    near = np.array([rim[0], rim[1], rim[2]]) - cfg["rr"] * h
+    lip0 = near - cfg["gap"] * h + cfg["lip_h"] * up
+    T0 = pin.SE3(Th.rotation, Th.translation + (lip0 - lip))
+    heading = math.degrees(math.atan2(h[1], h[0]))
+    q, ok = ik(q_hand, T0, 300)
+    if not ok:
+        return 0.0, ["the align"], heading
+    k = np.cross(up, h)
+    tilt, step = 0.0, math.radians(step_deg)
+    while tilt < cfg["max_tilt"] - 1e-9:
+        nxt = min(tilt + step, cfg["max_tilt"])
+        R = pin.AngleAxis(nxt, k).matrix()
+        lip_t = lip0 + (cfg["inset"] + cfg["gap"]) * nxt / cfg["max_tilt"] * h
+        q_next, ok = ik(q, pin.SE3(R @ T0.rotation, lip_t + R @ (T0.translation - lip0)), 60)
+        if not ok:
+            pinned = ["%s at its %s limit" % (JOINTS[i], "lower" if q[i] - lo[i] < hi[i] - q[i] else "upper")
+                      for i in range(6) if min(q[i] - lo[i], hi[i] - q[i]) < 0.01]
+            return tilt, pinned or ["no joint at a limit: a singularity"], heading
+        q, tilt = q_next, nxt
+    return tilt, [], heading
+
+
 def analyse(csv_path, full, model, data, fid, pts_w3, az, spout_deg=None):
     t, q, ops, meta, env = load_plan(csv_path)
     closes = [e["t_s"] for e in meta.get("gripper_events", []) if e["event"] == "close"]
@@ -216,6 +333,10 @@ def analyse(csv_path, full, model, data, fid, pts_w3, az, spout_deg=None):
     import flange_path
     obs = scene_obstacles(meta, env)
     best = {name: (np.inf, None) for name, _ in obs}
+    # The gripper body against what no planner has: the standing cameras and their stands.
+    unmodelled = [(name, f) for name, f in obs if "camera" in name or "stand" in name]
+    body = {name: (np.inf, None) for name, _ in unmodelled}
+    axis_s = np.linspace(AG95_AXIS_M[0], AG95_AXIS_M[1], 15)
     cam_track = []
     for k in idx:
         _, T = flange_path.fk(model, data, fid, q[k])
@@ -225,6 +346,11 @@ def analyse(csv_path, full, model, data, fid, pts_w3, az, spout_deg=None):
             d = float(f(P).min())
             if d < best[name][0]:
                 best[name] = (d, k)
+        A = T.translation + np.outer(axis_s, T.rotation[:, 2])
+        for name, f in unmodelled:
+            d = float(f(A).min()) - AG95_HALF_M
+            if d < body[name][0]:
+                body[name] = (d, k)
     _, Tg = flange_path.fk(model, data, fid, q[k_close])
     Pg = pts_w3 @ Tg.rotation.T + Tg.translation
     arm_dir = Tg.rotation @ rz(az)[:, 0]
@@ -258,9 +384,28 @@ def analyse(csv_path, full, model, data, fid, pts_w3, az, spout_deg=None):
         rel = (plate - fingertips + 180.0) % 360.0 - 180.0
         lines.append("  D's tag plate (planned at %+.0f deg) sits %+.0f deg from the fingertips "
                      "(0 the pour side, +-90 the jaws, 180 the wrist)" % (plate, rel))
+    cell_path = csv_path[:-len(".csv")] + "_cell.yaml"
+    move_rows = [k for k, o in enumerate(ops) if o == "Move_to_Surface"]
+    pour = yaml.safe_load(open(cell_path)).get("pour") if os.path.exists(cell_path) else None
+    if pour and move_rows:
+        cfg = pour_settings()
+        reach, pinned, heading = pour_reach(model, data, fid, q[move_rows[-1]], q[k_close],
+                                            pour["grasp_marker"], pour["receiver_rim"], cfg)
+        line = ("  the pour (handover t=%.2f s, toward heading %+.0f deg): the tilt about the lip reaches %.0f of "
+                "max_tilt %.0f deg" % (t[move_rows[-1]], heading, math.degrees(reach), math.degrees(cfg["max_tilt"])))
+        if pinned:
+            line += " (%s)  <-- SHORT: the pour may end early there" % ", ".join(pinned)
+        lines.append(line)
+    else:
+        lines.append("  the pour: not checked (no %s with a pour: section)" % os.path.basename(cell_path))
     lines.append("  least clearance of the camera box (m) along the path, nearest first:")
     for name, (d, k) in sorted(best.items(), key=lambda kv: kv[1][0]):
         flag = "  <-- CONTACT" if d <= 0.0 else ("  <-- under 20 mm" if d < 0.02 else "")
+        lines.append("    %-28s %+.3f  at t=%5.2f s (%s)%s" % (name, d, t[k], ops[k] or "-", flag))
+    lines.append("  least clearance of the AG-95 body (its axis less %.0f mm, approx.) to the standing cameras:"
+                 % (AG95_HALF_M * 1e3))
+    for name, (d, k) in sorted(body.items(), key=lambda kv: kv[1][0]):
+        flag = "  <-- CONTACT" if d <= 0.0 else ("  <-- under 30 mm" if d < 0.03 else "")
         lines.append("    %-28s %+.3f  at t=%5.2f s (%s)%s" % (name, d, t[k], ops[k] or "-", flag))
     return "\n".join(lines), dict(seed=seed, best=best, arm_dir=arm_dir, t=t, q=q, k_close=k_close,
                                   meta=meta, env=env, cam_track=np.array(cam_track))
@@ -427,7 +572,23 @@ def main():
     ap.add_argument("--rviz", action="store_true", help="animate the first plan in rviz with the camera")
     ap.add_argument("--spout", type=float, default=None,
                     help="the bearing D's spout faces now, base_link degrees (+x 0, +y 90), read off the bench")
+    ap.add_argument("--limit-margin", type=float, default=None,
+                    help="judge the pour's reach with the joint limits less this [rad] (the controller: 0.01)")
+    ap.add_argument("--drain", action="store_true",
+                    help="a pour-all goal: hold the lip at drain.lip_height, as the controller does")
+    ap.add_argument("--max-tilt", type=float, default=None,
+                    help="try the pour's tilt up to this [deg] (default the liquid max_tilt, 69); "
+                         "for a pour-all (--grams all) give 100, its drain.end_tilt")
     a = ap.parse_args()
+    if a.drain:
+        global DRAIN
+        DRAIN = True
+    if a.max_tilt:
+        global MAX_TILT_OVERRIDE
+        MAX_TILT_OVERRIDE = math.radians(a.max_tilt)
+    if a.limit_margin is not None:
+        global REACH_LIMIT_MARGIN
+        REACH_LIMIT_MARGIN = a.limit_margin
     import pinocchio as pin
     import flange_path
     model = pin.buildModelFromXML(flange_path.urdf_from_xacro())

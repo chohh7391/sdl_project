@@ -87,7 +87,14 @@ export SDL_GLASSWARE="${SDL_GLASSWARE:-real}"
 #                   was about 70 mm long: with 0.1776 the first real D grasp (run
 #                   20261206-201613) stopped short of the beaker and closed on air.
 export SDL_GRIPPER_FLANGE_M="${SDL_GRIPPER_FLANGE_M:-0.103}"
+# The radius only switches the stack model on now: the measured boxes below replace
+# its cylinder and the AG-95's body spheres (flange.py has the measurement and how the
+# author's axes map to wrist3_link, confirmed 2026-12-08). With the 0.09 cylinder the
+# planner found no side grasp of a vessel on the bare scale pan (0/1024); with the
+# boxes, 454/1024 and B->C planned 4/4 (run 20261208-210000).
 export SDL_GRIPPER_FLANGE_RADIUS_M="${SDL_GRIPPER_FLANGE_RADIUS_M:-0.09}"
+export SDL_GRIPPER_STACK_BOX_M="${SDL_GRIPPER_STACK_BOX_M:--0.08,0.03,-0.06,0.09,0.15}"
+export SDL_GRIPPER_BODY_BOX_M="${SDL_GRIPPER_BODY_BOX_M:--0.03,0.03,-0.05,0.05,0.15,0.236}"
 # The gripper's turn about the tool axis on the stack (flange.py, task.py): the
 # real AG-95 closes along wrist3_link y, the shared model's along x, so 90.
 # Found 2026-12-06: the first real D grasp (run 20261206-201613 seed 2) closed

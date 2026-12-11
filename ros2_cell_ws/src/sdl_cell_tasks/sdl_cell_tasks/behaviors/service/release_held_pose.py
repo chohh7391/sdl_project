@@ -38,6 +38,7 @@ or runs without holds at all, has nothing to change, and the grasp it served is
 already measured.
 """
 
+import os
 import py_trees
 from std_srvs.srv import Trigger
 
@@ -57,7 +58,12 @@ def release_service_name(pose_topic, verb='release'):
 class HeldPoseServiceBehavior(BaseServiceBehavior):
     """Call one of the pose node's hand-over services for one object."""
 
-    def __init__(self, name, pose_topic, verb, timeout_sec=2.0, response_timeout_sec=3.0):
+    def __init__(self, name, pose_topic, verb, timeout_sec=None, response_timeout_sec=3.0):
+        # How long setup waits for the service. A cell whose pose node never offers it (the real
+        # cell, 12-10: absent in all 17 series runs) sets SDL_HELD_POSE_WAIT_SEC low so each
+        # step does not spend 2 s per node on it; unset, the wait is 2 s as before.
+        if timeout_sec is None:
+            timeout_sec = float(os.environ.get('SDL_HELD_POSE_WAIT_SEC', '2.0'))
         if not pose_topic:
             raise ValueError(f'[{name}] pose_topic is required')
         super().__init__(name, Trigger, release_service_name(pose_topic, verb),

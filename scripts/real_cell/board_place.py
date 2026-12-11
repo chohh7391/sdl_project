@@ -182,6 +182,8 @@ def offline_description(config):
         args += ['tool_changer_length:=%r' % float(tc['length']), 'tool_changer_radius:=%r' % float(tc['radius'])]
         if tc.get('camera_mount_deg') is not None:
             args.append('tool_changer_camera_deg:=%r' % float(tc['camera_mount_deg']))
+        if tc.get('gripper_yaw_deg'):
+            args.append('tool_changer_gripper_yaw_deg:=%r' % float(tc['gripper_yaw_deg']))
     return flange_path.urdf_from_xacro(*args)
 
 

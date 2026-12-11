@@ -54,11 +54,16 @@ fr5:
     # face 103 mm with the ring, the Fairino adapter and the Magbot in it, and
     # flange face to the closed jaw tip about 300 mm (103 + 200.8 = 303.8 here).
     # The 12-02 touch-off above came out about 70 mm long.
-    # NOT modelled here: the AG-95 sits turned 90 deg about the tool axis from
-    # this description (its jaws close along wrist3 y, the model's along x);
-    # the planner and twin take that from SDL_GRIPPER_YAW_DEG.
+    # The AG-95 sits turned 90 deg about the tool axis from the description's
+    # own mounting: its jaws close along wrist3 y, the model's along x (the
+    # planner and twin take the same turn from SDL_GRIPPER_YAW_DEG).
     length: 0.103
     radius: 0.09
+    # 2026-12-07: modelled for MoveIt too. Without it MoveIt's 168 mm jaw box
+    # stood upright in a side grasp and sank into the floor box, so after case
+    # A run 4's retreat (wrist3 z 0.146) the tree's final home was refused
+    # ("Start state appears to be in collision", floor vs gripper_base_link).
+    gripper_yaw_deg: 90
     # 2026-12-03: mounted under the Magbot with the arm the OPPOSITE way to
     # 2026-09-22 (author), i.e. toward tool_tcp -y.
     # 2026-12-04: that mount is OFF (author): a ring mount on the robot replaces

@@ -1,0 +1,21 @@
+# The tag board on the bench since 2026-12-10: the same A4 sheet as cho_camera_calibration's
+# config/tag_board_70mm.yaml (tag36h11 ids 10-15, two columns by three rows), reprinted after the
+# old one got wet. The reprint came out 1.05x: the author's ruler read the black square at 73.5 mm,
+# and side_1's distance to the board agreed (73.3 mm predicted before anyone measured). Everything
+# on the sheet scales together, so the pitch is 87.5 x 1.05.
+#
+# static_cameras.py reads this by default (--board). The detector side is
+# ros2_cell_ws/src/sdl_cell_bringup/config/real/board_detect_73p5mm.yaml: keep the two sizes equal.
+# The beaker tags are NOT this size: they stay 70 mm (three_beakers.yaml). 2026-12-10 the monocular
+# distance of tags 0 and 2 against the two cameras' triangulation put them at 69.3-69.9 mm.
+#
+# Laid as WORKFLOW.md says: the long edge's midpoint at base (0.3, 0), so the origin at (0.405, 0),
+# yaw 180. side_1 put the reprint at (0.4051, -0.0019), z -0.0133 (the table -0.0112).
+
+family: tag36h11
+ids: [10, 11, 12, 13, 14, 15]
+columns: 2
+rows: 3
+tag_size_m: 0.0735
+pitch_m: 0.091875
+origin: middle_pair

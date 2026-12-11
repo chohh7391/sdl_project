@@ -3,7 +3,7 @@
 
     workflow_stats.py RUNS_DIR [--out report.md] [--csv rows.csv]
 
-RUNS_DIR holds one run_NNN.json per run (the workflow driver writes them; the
+RUNS_DIR holds one run_NNN.json per run, directly or one folder down (the workflow driver writes them; the
 schema is below). Nothing is pooled across intended cases: every table is given
 per case and then overall, and the overall line is labelled as such. Failures are
 not dropped: a run that stopped counts against every later stage as "not
@@ -12,7 +12,15 @@ reached", and the report says where each run stopped and why.
 run_NNN.json:
     run              int, the pre-registered layout index
     intended_case    none | obstacle_blocks | source_blocks_receiver | receiver_blocks_source
-    roles            {"D": name, "E": name, "obstacle": name}
+                     | receiver_off_scale  (two beakers, 2026-12-08: E blocks nothing but stands
+                     off the scale, so it is moved there all the same; blocking_rule.py C0)
+                     | c_blocks_a | c_clear  (scenario A, B, C, 2026-12-08: C stands in A's +x
+                     corridor and is moved to the stir spot first / C blocks nothing and is moved
+                     there between the two transfers)
+    scenario         "A" (one transfer) | "ABC" (A->B by weight, B->C all of it, stir C)
+    roles            {"D": name, "E": name, "obstacle": name}  or, for ABC, {"A", "B", "C", "stirred"}
+    chain            [step names] the run was to execute, in order (run_chain.py); a step outside
+                     it was not needed by that run
     decision         {"rearrange": bool, "object": name|null, "zone": str|null}
                      -- what the framework decided from perception
     expected         {"rearrange": bool, "object": name|null, "zone": str|null}
@@ -20,8 +28,13 @@ run_NNN.json:
     steps            [{"name": str, "plan": {"ok": bool, "seconds": float, "detail": str} | null,
                        "exec": {"ok": bool, "seconds": float, "detail": str} | null, ...extra}]
                      step names: perceive, decide, rearrange, receiver_to_scale, transfer,
-                     tool_to_rod, stir, tool_to_ag95. A step not run is absent.
-    pour             {"target_g": float, "pan_g": float|null}   (the transfer's result)
+                     to_stir_spot, transfer2, tool_to_rod, stir, tool_to_ag95. A step not run is
+                     absent; a step tried again after --start appears again, the failure first.
+    pour             {"target_g": float, "pan_g": float|null, "scale_before_g", "scale_after_g"}
+                     (the weighed transfer: pan_g is the controller's own count)
+    pour2            ABC only: {"mode": "all", "seconds", "peak_tilt_deg", "scale_before_g",
+                     "scale_after_g", "left_b_g" (what left B), "kept_in_b_g" (what B kept,
+                     over the pan's reading with B empty before the first transfer)}
     completed        bool, every step of the workflow done
     stopped_at       str|null, "<step>.<plan|exec>" of the first failure
     note             str, the operator's remark (e.g. what the video shows)
@@ -34,8 +47,10 @@ import os
 import sys
 from collections import OrderedDict
 
-STEPS = ['perceive', 'decide', 'rearrange', 'receiver_to_scale', 'transfer', 'tool_to_rod', 'stir', 'tool_to_ag95']
-CASES = ['none', 'obstacle_blocks', 'source_blocks_receiver', 'receiver_blocks_source']
+STEPS = ['perceive', 'decide', 'rearrange', 'receiver_to_scale', 'transfer', 'to_stir_spot', 'transfer2',
+         'tool_to_rod', 'stir', 'tool_to_ag95']
+CASES = ['none', 'obstacle_blocks', 'source_blocks_receiver', 'receiver_blocks_source', 'receiver_off_scale',
+         'c_blocks_a', 'c_clear']
 
 
 def wilson(k, n, z=1.959964):
@@ -56,7 +71,9 @@ def rate(k, n):
 
 def load(directory):
     runs = []
-    for path in sorted(glob.glob(os.path.join(directory, 'run_*.json'))):
+    # RUNS_DIR/run_NNN.json, or one folder per run (RUNS_DIR/run_NNN/run_NNN.json, as run_chain.py --out does)
+    paths = glob.glob(os.path.join(directory, 'run_*.json')) + glob.glob(os.path.join(directory, '*', 'run_*.json'))
+    for path in sorted(paths, key=os.path.basename):
         with open(path) as f:
             run = json.load(f)
         run['_file'] = os.path.basename(path)
@@ -78,12 +95,16 @@ def stage_table(runs):
         needed = planned = executed = unreached = 0
         for run in runs:
             s = step(run, name)
+            chain = run.get('chain')
+            if chain is not None and name not in chain and s is None:
+                continue  # this run's chain never had it (run_chain.py records the chain)
             if s is None:
                 # A rearrangement the run never needed is not "not reached".
                 if name == 'rearrange' and not (run.get('decision') or {}).get('rearrange'):
                     continue
                 stopped = (run.get('stopped_at') or '').split('.')[0]
-                if stopped in STEPS and STEPS.index(stopped) < STEPS.index(name):
+                order = chain if chain is not None and stopped in chain else STEPS
+                if stopped in order and name in order and order.index(stopped) < order.index(name):
                     needed += 1
                     unreached += 1
                 continue
@@ -99,26 +120,35 @@ def stage_table(runs):
 
 
 def decision_table(runs):
-    lines = ['| intended case | runs | rearrangement decided as built | object right | zone right |',
-             '|---|---|---|---|---|']
+    """Decisions vs. the layout's intent, over the runs that recorded both (the rest are counted
+    as "not recorded", never as right). Two-beaker runs (2026-12-08) also record whether E
+    blocked D (decision.blocks vs. expected.blocks: blocking_rule.py C vs C0)."""
+    lines = ['| intended case | runs | not recorded | rearrangement decided as built | object right | zone right'
+             ' | blocking right |', '|---|---|---|---|---|---|---|']
     for case in CASES + ['all']:
         group = [r for r in runs if case == 'all' or r.get('intended_case') == case]
         if not group:
             continue
-        flag = obj = zone = 0
-        for r in group:
-            d, e = r.get('decision') or {}, r.get('expected') or {}
+        rec = [r for r in group if r.get('decision') and r.get('expected')]
+        flag = obj = zone = blk = nblk = 0
+        for r in rec:
+            d, e = r['decision'], r['expected']
             flag += d.get('rearrange') == e.get('rearrange')
             obj += d.get('object') == e.get('object')
             zone += d.get('zone') == e.get('zone')
+            if 'blocks' in e:
+                nblk += 1
+                blk += d.get('blocks') == e.get('blocks')
+        n = len(rec)
         label = 'overall (pooled across cases)' if case == 'all' else case
-        lines.append('| %s | %d | %s | %s | %s |' % (label, len(group), rate(flag, len(group)), rate(obj, len(group)),
-                                                     rate(zone, len(group))))
+        lines.append('| %s | %d | %d | %s | %s | %s | %s |' % (label, len(group), len(group) - n, rate(flag, n),
+                                                              rate(obj, n), rate(zone, n), rate(blk, nblk)))
     return lines
 
 
 def outcome_table(runs):
-    lines = ['| intended case | runs | workflow completed | transfer done | stir done |', '|---|---|---|---|---|']
+    lines = ['| intended case | runs | workflow completed | transfer done | transfer2 done | stir done |',
+             '|---|---|---|---|---|---|']
     for case in CASES + ['all']:
         group = [r for r in runs if case == 'all' or r.get('intended_case') == case]
         if not group:
@@ -129,23 +159,55 @@ def outcome_table(runs):
         label = 'overall (pooled across cases)' if case == 'all' else case
         completed = sum(bool(r.get('completed')) for r in group)
         n = len(group)
-        cells = (label, n, rate(completed, n), rate(done('transfer'), n), rate(done('stir'), n))
-        lines.append('| %s | %d | %s | %s | %s |' % cells)
+        two = [r for r in group if 'transfer2' in (r.get('chain') or [])]
+        t2 = rate(sum(1 for r in two if ((step(r, 'transfer2') or {}).get('exec') or {}).get('ok')), len(two)) \
+            if two else '—'
+        cells = (label, n, rate(completed, n), rate(done('transfer'), n), t2, rate(done('stir'), n))
+        lines.append('| %s | %d | %s | %s | %s | %s |' % cells)
     return lines
 
 
 def pour_table(runs):
-    errors = []
-    for r in runs:
+    """The weighed pours, one row per target (never pooled across targets), then the pour-alls."""
+    by_target = OrderedDict()
+    for r in sorted(runs, key=lambda r: (r.get('pour') or {}).get('target_g') or 0):
         p = r.get('pour') or {}
-        if p.get('pan_g') is not None and p.get('target_g') is not None:
-            errors.append((r['run'], p['target_g'], p['pan_g'] - p['target_g']))
-    if not errors:
-        return ['No pour results.']
-    absolute = [abs(e) for _, _, e in errors]
-    within = sum(a <= 1.0 for a in absolute)
-    return ['Pours with a pan reading: %d. Mean absolute error %.2f g, max %.2f g; within +-1.0 g: %s.'
-            % (len(errors), sum(absolute) / len(absolute), max(absolute), rate(within, len(errors)))]
+        if p.get('target_g') is None:
+            continue
+        by_target.setdefault(p['target_g'], []).append(r)
+    lines = []
+    if by_target:
+        lines += ['| target g | runs | poured (pan) | mean g | mean abs error g | max abs error g | within +-1.0 g |',
+                  '|---|---|---|---|---|---|---|']
+        for target, group in by_target.items():
+            got = [r['pour']['pan_g'] for r in group if r['pour'].get('pan_g') is not None]
+            err = [abs(g - target) for g in got]
+            if got:
+                cells = (target, len(group), len(got), sum(got) / len(got), sum(err) / len(err), max(err),
+                         rate(sum(e <= 1.0 for e in err), len(got)))
+                lines.append('| %g | %d | %d | %.2f | %.2f | %.2f | %s |' % cells)
+            else:
+                lines.append('| %g | %d | 0 | — | — | — | — |' % (target, len(group)))
+        lines.append('')
+        lines.append('Runs whose weighed pour has no pan reading (not reached, or no --bringup-log) are counted in'
+                     ' "runs" but not in the errors.')
+    two = [r for r in runs if r.get('pour2')]
+    if two:
+        lines += ['', '| target g (A->B) | runs | B->C done | B kept g (mean, max) | left B g (mean) | seconds (mean) |',
+                  '|---|---|---|---|---|---|']
+        groups = OrderedDict()
+        for r in sorted(two, key=lambda r: (r.get('pour') or {}).get('target_g') or 0):
+            groups.setdefault((r.get('pour') or {}).get('target_g'), []).append(r)
+        for target, group in groups.items():
+            ok = [r for r in group if ((step(r, 'transfer2') or {}).get('exec') or {}).get('ok')]
+            kept = [r['pour2']['kept_in_b_g'] for r in ok if r['pour2'].get('kept_in_b_g') is not None]
+            left = [r['pour2']['left_b_g'] for r in ok if r['pour2'].get('left_b_g') is not None]
+            secs = [r['pour2']['seconds'] for r in ok if r['pour2'].get('seconds') is not None]
+            mean = lambda v, f='%.2f': (f % (sum(v) / len(v))) if v else '—'
+            lines.append('| %s | %d | %s | %s | %s | %s |' % (
+                '—' if target is None else '%g' % target, len(group), rate(len(ok), len(group)),
+                ('%s, %.2f' % (mean(kept), max(kept))) if kept else '—', mean(left), mean(secs, '%.1f')))
+    return lines or ['No pour results.']
 
 
 def failures(runs):
@@ -187,10 +249,14 @@ def main():
         import csv
         with open(a.csv, 'w', newline='') as f:
             w = csv.writer(f)
-            w.writerow(['run', 'intended_case', 'completed', 'stopped_at'] + ['%s_%s' % (s, k) for s in STEPS
-                                                                              for k in ('plan', 'exec')])
+            extra = ['target_g', 'pan_g', 'kept_in_b_g', 'left_b_g', 'pour2_seconds']
+            w.writerow(['run', 'intended_case', 'completed', 'stopped_at'] + extra + ['%s_%s' % (s, k) for s in STEPS
+                                                                                      for k in ('plan', 'exec')])
             for r in runs:
+                p1, p2 = r.get('pour') or {}, r.get('pour2') or {}
                 row = [r.get('run'), r.get('intended_case'), int(bool(r.get('completed'))), r.get('stopped_at') or '']
+                row += ['' if v is None else v for v in (p1.get('target_g'), p1.get('pan_g'), p2.get('kept_in_b_g'),
+                                                          p2.get('left_b_g'), p2.get('seconds'))]
                 for s in STEPS:
                     st = step(r, s) or {}
                     for k in ('plan', 'exec'):

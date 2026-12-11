@@ -5,6 +5,7 @@
                           [--receiver X,Y,Z] [--grasp-marker X,Y,Z] [--put-back start|elsewhere]]
                          [--home-via moveit|direct] [--repeat N] [--write-params FILE]
     check_replay.py BASE --transfer --grams G --material M [--flow-index F] [...]
+    check_replay.py BASE --transfer --grams all [...]   (pour everything out, no scale)
     check_replay.py BASE --grasp-only [...]
 
 The first form builds sdl_trajectory_replay from the pour given here. --transfer
@@ -44,12 +45,25 @@ def point(text, what):
     return values
 
 
+def grams_arg(text):
+    """--grams: a positive amount, 0 for no pour, or 'all'."""
+    if text.strip().lower() == "all":
+        return "all"
+    return float(text)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("base")
-    ap.add_argument("--grams", type=float, default=0.0)
+    ap.add_argument("--grams", type=grams_arg, default=0.0,
+                    help="grams to pour by weight, or 'all' to pour everything out with no "
+                         "scale (Pour.action MODE_ALL)")
     ap.add_argument("--material", default="liquid")
     ap.add_argument("--flow-index", type=float, default=0.0)
+    ap.add_argument("--max-tilt", type=float, default=0.0,
+                    help="the pour goal's tilt bound [deg]; 0 leaves it to the controller. For a "
+                         "pour-all (--grams all) whose plan reaches less than drain.end_tilt (100): "
+                         "preview_plan.py --full prints the plan's reach")
     ap.add_argument("--pour-timeout", type=float, default=0.0,
                     help="the pour goal's timeout [s]; 0 leaves it to the controller")
     ap.add_argument("--receiver", default="",
@@ -69,14 +83,20 @@ def main():
                     help="write the task's task_params here and build the tree from that file")
     a = ap.parse_args()
 
+    import plan_home
+    why = plan_home.refusal(a.base)
+    if why:
+        sys.exit("refused: " + why)
     config = load_robot_config("fr5")
     config["home_via"] = a.home_via
     pour = {}
-    if a.grams > 0:
+    if a.grams == "all" or a.grams > 0:
         pour = {"replay_pour_grams": a.grams, "replay_pour_material": a.material,
                 "replay_pour_flow_index": a.flow_index}
         if a.pour_timeout > 0:
             pour["replay_pour_timeout"] = a.pour_timeout
+        if a.max_tilt > 0:
+            pour["replay_pour_max_tilt_deg"] = a.max_tilt
         if a.repeat != 1:
             pour["replay_pour_repeat"] = a.repeat
     if a.grasp_only:
@@ -124,8 +144,10 @@ def main():
                   if pour.get("grasp_marker") else pour["marker_topic"])
         rim = ("(%.4f, %.4f, %.4f)" % tuple(pour["receiver_rim"])
                if pour.get("receiver_rim") else "none given")
-        print("   pour: %g g of %s by weight, grasp marker %s, into the receiver rim at %s"
-              % (pour["target_grams"], pour["material"], marker, rim))
+        amount = ("everything (no scale)" if pour.get("pour_all")
+                  else "%g g by weight" % pour["target_grams"])
+        print("   pour: %s of %s, grasp marker %s, into the receiver rim at %s"
+              % (amount, pour["material"], marker, rim))
     else:
         print("   pour: replayed as recorded")
     return 0

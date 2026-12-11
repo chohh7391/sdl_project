@@ -69,24 +69,42 @@
 # below the old docked, and it locked. docked is that pose (author: "Yes, both"); legs unchanged.
 # Before: ~/real_cell_runs/tool_change/tool_rack_before_stir_rot180_20261206.yaml.
 # On it: undock step by step (lock, lift 3.5, -x 82, up 120, home) clean; `dock stir_rod --home` automatic, 35 s, clean.
+# 2026-12-08 ag95 on the re-laid rack, found step by step with the author: entry end as before (wrist3 0.593, 0.312,
+# 0.514), down to +6 mm over the old seat, +x 126 overran the new fork (author's E-stop at x ~0.716, robot rebooted);
+# then +x in 10/10/-3/+1 mm steps and down 2/1 mm: the author called it seated at wrist3 (0.7081, 0.3111, 0.4320),
+# 11 mm -x, 1 mm -y and 2.2 mm up from the old docked, and it released there. docked is that pose; entry slide
+# 126 -> 115 mm and its last leg 80.3 -> 78 mm (same entry end). The empty flange left by up 80 (3/5/72), -x 76, home:
+# clean. Approach and exit legs unchanged, not yet run on this rack. Before: ~/real_cell_runs/tool_change/tool_rack_before_newrack_20261208.yaml.
+# 2026-12-08 later: the empty lock from 80 mm above that release seat was E-stopped twice by the author (5 mm under it,
+# then 14 mm over it: something nearly touched); the author then set the flange on the AG-95 by hand (drag): wrist3
+# (0.7156, 0.3051, 0.4316), 7.5 mm +x and 6 mm -y of the release seat, j5 1.2 deg off vertical. Straight up 5/10 and
+# back down clean; it locked there and left loaded by lift 4, -x 100, up 80, home: clean. docked is that hand-set
+# lock pose, tilt kept (author: release where it was taken from). Before: ~/real_cell_runs/tool_change/tool_rack_before_handlock_20261208.yaml.
+# On it, the dock ran step by step: entry end, down 78, +x 100 then 15, down 4, release, empty up 80, -x 76, home: clean.
+# The empty lock along that approach did not seat (the author steered it by hand-sized steps, upright, then 1 deg about
+# base y; no lock). The author then hand-taught twice with the bringup off and called the second the reference ("지금
+# 상태가 기준이야"): wrist3 (0.7034, 0.3040, 0.4305), tool axis (0.0208, 0.0315, -0.9993), 2.16 deg off vertical, about
+# 12 mm -x of the hand lock above. docked is that pose. Before: ~/real_cell_runs/tool_change/tool_rack_before_reference_20261208.yaml.
+# The empty flange now plugs onto the AG-95 along that pose's tool axis (author: 수직으로 꼽게, tool-axis option):
+# approach leg 1 = 80 mm up the tool axis (0.02077, 0.03155, -0.99929), not base z. Before: ~/real_cell_runs/tool_change/tool_rack_before_toolaxis_20261208.yaml.
+# On that approach (attitude held, tool axis as above) the author steered the empty flange: tool z 60, base +x 10, -x 3,
+# +y 2 / -x 1, tool z 5, -y 0.5, tool z 5+5+5 to the reference height; it LOCKED there ("오 좋아. lock"): wrist3
+# (0.7094, 0.3055, 0.4305), 6 mm +x and 1.5 mm +y of the reference. docked is that lock pose (author: "기억했지?").
+# Before: ~/real_cell_runs/tool_change/tool_rack_before_toolzlock_20261208.yaml.
 lock_do: 0
 release_do: 1
 pulse_s: 0.2
 settle_s: 0.5
 slots:
   ag95:
-    docked: [0.540033, -2.297421, -0.945627, -1.468266, 1.571286, -1.017925]
+    docked: [0.539179, -2.265469, -1.006739, -1.406091, 1.587188, -1.015146]
     approach:
-    - [0.0, 0.0, 0.08]
+    - [-0.00166, -0.00252, 0.07994]
     - [-0.076, 0.0, 0.0]
-    exit:
-    - [0.0, 0.0, 0.004]
+    exit:   # loaded, and dock comes in along it reversed (no separate entry: one way on and off the seat)
+    - [-0.000083, -0.000126, 0.003997]   # 4 mm up the tool axis off the seat
     - [-0.1, 0.0, 0.0]
-    - [0.0, 0.0, 0.08]
-    entry:
-    - [0.0, 0.0, 0.004]
-    - [-0.126, 0.0, 0.0]
-    - [0.0, 0.0, 0.0803]
+    - [-0.00166, -0.00252, 0.07994]      # 80 mm up the tool axis
     line_speed: 0.04
     joint_speed: 0.5
   stir_rod:

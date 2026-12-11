@@ -2,6 +2,7 @@
 """Round two's blocking rule: which beaker stands in D's +x approach corridor.
 
     blocking_rule.py --D 0.334,-0.300 --O 0.48,-0.30 --E 0.37,0.31 --E-on-scale
+    blocking_rule.py --D 0.347,-0.303 --E 0.515,-0.23        # two beakers (no --O)
     blocking_rule.py --layouts LAYOUTS.csv     # every row of a layout table
 
 The command is "transfer G g from D to E, then stir E" (WORKFLOW.md). D stands on
@@ -28,6 +29,12 @@ Cases (Algorithm 1's branches):
   B+C  both: O first, then E.
 A layout where E is off the scale and blocks nothing is not one of the three
 (the author left "E to the scale when it blocks nothing" out): reported as such.
+
+Two beakers only (author, 2026-12-08; no --O): A = D (beaker1) and B = E (beaker2).
+E never starts on the scale, and every pour is on the scale, so E is always moved
+onto it first. The rule decides only WHY, which the run logs:
+  C   E blocks D: move E to the scale (the rearrangement clears D's corridor).
+  C0  E blocks nothing: move E to the scale all the same (the pour is weighed there).
 
 A layout table should keep every beaker MARGIN_M clear of the corridor's edges,
 so that a few millimetres of perception error cannot flip the decision; rows
@@ -59,8 +66,8 @@ def blocks(d, x):
 def decide(d, o, e, e_on_scale):
     """(case, moves, near_edge) for D at d, O at o, E at e (x, y in base_link, m)."""
     moves, near = [], []
-    o_blocks, e_blocks = blocks(d, o), (not e_on_scale) and blocks(d, e)
-    for name, p, skip in (("O", o, False), ("E", e, e_on_scale)):
+    o_blocks, e_blocks = o is not None and blocks(d, o), (not e_on_scale) and blocks(d, e)
+    for name, p, skip in (("O", o, o is None), ("E", e, e_on_scale)):
         if skip:
             continue
         c = corridor_clearance(d, p)
@@ -74,6 +81,9 @@ def decide(d, o, e, e_on_scale):
         case = "B" if o_blocks else "A"
     elif e_blocks:
         case = "B+C" if o_blocks else "C"
+    elif o is None:
+        case = "C0"
+        moves.append("E to the scale (it blocks nothing; the pour is weighed there)")
     else:
         case = "none (E off the scale, blocking nothing)"
     return case, moves, near
@@ -87,7 +97,7 @@ def xy(s):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--D", type=xy, help="D's centre X,Y")
-    ap.add_argument("--O", type=xy, help="O's centre X,Y")
+    ap.add_argument("--O", type=xy, help="O's centre X,Y (leave out: two beakers, A and B)")
     ap.add_argument("--E", type=xy, help="E's centre X,Y")
     ap.add_argument("--E-on-scale", action="store_true", help="E stands on the scale pan")
     ap.add_argument("--layouts", help="CSV with dx,dy,ox,oy and either ex,ey (E on a riser) "
@@ -109,8 +119,8 @@ def main():
                   % (r.get("layout", i), d[0], d[1], o[0], o[1], e[0], e[1], " scale" if on else " riser",
                      case, ", ".join(moves) or "-", ("; " + "; ".join(near)) if near else ""))
         return 0
-    if not (a.D and a.O and a.E):
-        ap.error("give --D, --O and --E, or --layouts")
+    if not (a.D and a.E):
+        ap.error("give --D and --E (and --O for a third beaker), or --layouts")
     case, moves, near = decide(a.D, a.O, a.E, a.E_on_scale)
     print("case %s: %s" % (case, ", ".join(moves) or "no move"))
     for n in near:

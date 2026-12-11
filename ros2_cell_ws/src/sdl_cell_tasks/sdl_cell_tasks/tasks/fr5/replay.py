@@ -63,6 +63,7 @@ from cho_task_manager.behaviors.service import (
     SwitchControllerServiceBehavior,
 )
 from cho_task_manager.behaviors.wait import WaitBehavior
+from sdl_cell_tasks.behaviors.action.near_home import JointSpaceNearFastBehavior
 from cho_task_manager.subtrees import home_subtree
 from cho_task_manager.tasks.fr5.trajectory_replay import DEFAULTS as FR5_REPLAY_DEFAULTS
 from cho_task_manager.tasks.trajectory_replay import (
@@ -276,6 +277,10 @@ def replay_plan(robot_config, task, defaults: ReplayDefaults = CELL_DEFAULTS,
             '%s), so their replay would be unbounded'
             % (robot_config['robot_type'], unbounded, sorted(limits)))
     scaling = velocity_scaling(robot_config)
+    # The real-cell series (the author, 2026-12-10 07:4x: "상한 올려", with replay_speed_scale 0.45 ->
+    # 0.675) raises the replays' share of the MoveIt limits by SDL_REPLAY_CEILING_SCALE (unset: 1,
+    # unchanged); never past the limits themselves.
+    scaling = min(1.0, scaling * float(os.environ.get('SDL_REPLAY_CEILING_SCALE', '') or 1.0))
     ceiling_scale, joint, rate, ceiling = required_time_scale(recording, limits, scaling=scaling)
     # The operator's choice and the arm's ceiling are two separate reasons to
     # stretch the clock, and the slower of the two wins.
@@ -361,7 +366,9 @@ def home_move(robot_config, home, home_via, hold, controller, name, suffix, park
         # On the node clock, like every wait in the cell's trees.
         WaitBehavior(name='Wait_For_MoveIt_Gate%s' % suffix,
                      duration_sec=MOVEIT_GATE_WAIT_SEC),
-        JointSpaceActionBehavior(
+        # A home the arm already sits within 0.01 rad of goes at SDL_HOME_NEAR_SEC instead of
+        # the 12 s minimum (behaviors/action/near_home.py); unset, it is the same behaviour.
+        JointSpaceNearFastBehavior(
             name='Go_Home_MoveIt%s' % suffix,
             target_joints=home,
             duration=HOME_DURATION_SEC,

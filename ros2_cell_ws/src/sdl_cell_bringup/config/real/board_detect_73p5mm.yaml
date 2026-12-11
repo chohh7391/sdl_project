@@ -1,0 +1,56 @@
+# The reprinted tag board (2026-12-10, 73.5 mm tags): cho_camera_calibration's config/board_detect.yaml
+# with the measured size. Board mode on PN64:
+#   ros2 launch sdl_cell_bringup perception_nuc.launch.py \
+#     objects_config:=$HOME/sdl_ws/src/sdl_project/ros2_cell_ws/src/sdl_cell_bringup/config/real/board_detect_73p5mm.yaml \
+#     wrist:=false side_2_profile:=1280x720x30
+# The size does not enter static_cameras.py's corner solve (that reads scripts/real_cell/board_73p5mm.yaml,
+# keep the two equal); it decides the board tag poses the pose node publishes. The beaker tags stay 70 mm.
+
+objects:
+  - name: board_10
+    tag_id: 10
+    tag_size: 0.0735
+    topic: /perception/object_pose/board_10
+    grasp_offset:
+      position: [0.0, 0.0, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+
+  - name: board_11
+    tag_id: 11
+    tag_size: 0.0735
+    topic: /perception/object_pose/board_11
+    grasp_offset:
+      position: [0.0, 0.0, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+
+  - name: board_12
+    tag_id: 12
+    tag_size: 0.0735
+    topic: /perception/object_pose/board_12
+    grasp_offset:
+      position: [0.0, 0.0, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+
+  - name: board_13
+    tag_id: 13
+    tag_size: 0.0735
+    topic: /perception/object_pose/board_13
+    grasp_offset:
+      position: [0.0, 0.0, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+
+  - name: board_14
+    tag_id: 14
+    tag_size: 0.0735
+    topic: /perception/object_pose/board_14
+    grasp_offset:
+      position: [0.0, 0.0, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]
+
+  - name: board_15
+    tag_id: 15
+    tag_size: 0.0735
+    topic: /perception/object_pose/board_15
+    grasp_offset:
+      position: [0.0, 0.0, 0.0]
+      orientation: [0.0, 0.0, 0.0, 1.0]

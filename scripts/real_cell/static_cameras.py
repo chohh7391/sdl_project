@@ -45,6 +45,10 @@ CELL_EXTRINSICS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..',
                                'sdl_cell_bringup', 'config', 'real', 'camera_extrinsics.yaml')
 
 
+# The bench's board since 2026-12-10 (a 1.05x reprint, 73.5 mm tags; cho_camera_calibration's
+# tag_board_70mm.yaml describes the sheet it replaced).
+BOARD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'board_73p5mm.yaml')
+
 def load_solver():
     """solve_hand_eye.py's functions, without running its main()."""
     from ament_index_python.packages import get_package_share_directory, get_package_prefix
@@ -60,8 +64,7 @@ def load_solver():
         sys.exit('%s no longer ends in a bare main() call: update load_solver()' % path)
     ns = {'__name__': 'solve_hand_eye_lib'}
     exec(compile(head, path, 'exec'), ns)
-    board = os.path.join(get_package_share_directory('cho_camera_calibration'), 'config', 'tag_board_70mm.yaml')
-    return ns, board
+    return ns
 
 
 def rz(yaw):
@@ -95,6 +98,9 @@ def main():
     ap.add_argument('--table-z', type=float, default=DEFAULT_TABLE_Z, help='the paper surface in base_link [m]')
     ap.add_argument('--seconds', type=float, default=5.0, help='how long to collect corners')
     ap.add_argument('--extrinsics', default=CELL_EXTRINSICS, help='to name each camera\'s root frame')
+    ap.add_argument('--board', default=BOARD,
+                    help='the board geometry, measured (tag_board_70mm.yaml\'s schema); default the 2026-12-10 '
+                         'reprint, 73.5 mm tags. The beaker tags are a different size and do not enter here')
     a = ap.parse_args()
 
     cams = []
@@ -108,8 +114,8 @@ def main():
     Z[:3, :3], Z[:3, 3] = rz(math.radians(a.yaw)), [cx, cy, a.table_z]
     roots = {t['name']: t for t in (yaml.safe_load(open(a.extrinsics)) or {}).get('transforms', [])}
 
-    lib, board_path = load_solver()
-    spec = yaml.safe_load(open(board_path))
+    lib = load_solver()
+    spec = yaml.safe_load(open(a.board))
     centres = lib['board_points'](spec)
     orders = lib['corner_orders'](spec['tag_size_m'] / 2.0)
 
@@ -162,7 +168,8 @@ def main():
     order = orders[scores[0][1]]
     print('corner order %d reprojects at %.3f px, next best %.1f px\n' % (scores[0][1], scores[0][0], scores[1][0]))
 
-    print('board (input): base (%.4f, %.4f, %.4f), yaw %+.2f deg' % (cx, cy, a.table_z, a.yaw))
+    print('board (input): base (%.4f, %.4f, %.4f), yaw %+.2f deg; %s: tags %.1f mm on a %.2f mm pitch'
+          % (cx, cy, a.table_z, a.yaw, os.path.basename(a.board), 1000 * spec['tag_size_m'], 1000 * spec['pitch_m']))
     for name in usable:
         T, err = lib['board_pnp'](corners[name], K[name], order, centres)
         if T is None:

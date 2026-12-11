@@ -203,7 +203,10 @@ scripts/real_cell/measure_vessels.py beaker1 beaker2                            
 - **가루 붓기 기울기 한계**: 재생 경로에서는 최대 기울기가 1.2 rad(68.8°)로 제한된다. 덜 찬 비커는 안 나올 수 있다.
 - **점수 기준**: `score_real_trajectories.py`는 녹화된 붓기(lip, 최대 기울기)도 보는데, `--material`을 쓰면
   실제 붓기는 컨트롤러가 한다. 그래서 2026-12-06부터 `plan_remote.sh`는 `--material`이나 `--grasp-only`일 때
-  최대 기울기 기준을 끈다(`--min-tilt 0`). lip 기준은 그대로 남아 있어서, 그 때문에 버려지는 seed는 여전히 있다.
+  최대 기울기 기준을 끈다(`--min-tilt 0`). 2026-12-08부터는 `--material`이면 lip 기준도 판정에서 빠진다
+  (`--controller-pour`). 대신 계획의 붓기 시작 자세에서 컨트롤러가 립을 림 위로 옮기는 align 거리
+  (lip_path.cpp를 옮긴 계산)를 보고, 실제로 성공한 붓기(12-06 83.74 mm, 12-07 84.84 mm)보다 길면
+  버린다(`--max-align`, 기본 84.9 mm). lip과 기울기는 표에 참고로만 나온다.
 - **sweep 표**: `fr5_bench_beakers.yaml`은 리그에서 검증된 `fr5_bench.yaml`과 waypoint가 같고 이름만 다르다
   (2026-09-29에 다시 풀면 waypoint 36개, 2개 도달 불가로 결과가 달라서 새로 푼 값은 쓰지 않았다).
 - **저장소 반영 (2026-10-26)**: 이 흐름이 쓰던 노트북 cho_robot_project 변경(GitHub에 없던 29개 커밋)은

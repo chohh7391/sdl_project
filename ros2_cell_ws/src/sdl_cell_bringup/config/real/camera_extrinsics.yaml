@@ -195,11 +195,38 @@ transforms:
   # 12-05 entry although nobody touched it: that solve took the hand-taped board at (0.405, 0)
   # yaw 180, and this run finds the board 14 mm off in y and 0.6 deg off in yaw, which is
   # most of it.
+  # RE-SOLVED 2026-12-09 22:2x after the author re-mounted both standing cameras up high for
+  # filming: side_1 is now on the -y side, 1.18 m up (1339 mm and 168.6 deg from the 12-06
+  # entry). static_cameras.py, one view, board at the 12-06 hand-eye's solved pose (0.40677,
+  # -0.01426, -0.01117) yaw 179.35; tags 11/13/15 only (the far ones read 24 px), reprojection
+  # 0.172 px, 1.350 m from the board centre (~/real_cell_runs/abc_20261209/calib_side_20261209/).
   - name: side_1
     parent_frame: base_link
     child_frame: side_1_mount
-    xyz: [0.45568, 0.48295, 0.45063]
-    quaternion: [0.310310, 0.276214, -0.722444, 0.552710]
+    # RE-SOLVED 2026-12-09 22:5x after the author brought it closer (274 mm, 3.3 deg from the
+    # 22:2x entry): same board pose, all six tags, reprojection 0.417 px, 1.093 m from the board.
+    # The new mounts CREPT after that (0.36 deg by 23:00, 0.58 deg by 23:31), and the author then
+    # tightened them. RE-SOLVED 23:35 after the tightening, arm at the tool-change home with the
+    # AG-95 on: only tags 10/11/15 (C's stir-spot support stands on the board), reprojection
+    # 0.478 px, 10.6 mm / 0.70 deg from the 22:5x entry. Checked against the wrist's own poses of
+    # 22:58 (recovery sweep): beaker1 1.5 mm, beaker2 3.5 mm in xy, both 3-4 mm in z; the 22:5x
+    # entry put them 40-70 mm off by then (static_cameras_7_after_fix.txt).
+    # RE-SOLVED 2026-12-10 00:23 on ALL SIX tags (the author lifted C's support off the board):
+    # reprojection 0.455 px, 10.4 mm / 0.48 deg from the 23:35 3-tag entry, whose beaker z had come
+    # out 4-9 mm high by 00:15. 2-4-tag solves swing 0.3-0.4 deg run to run: solve on six tags only.
+    # MOVED by 01:05 2026-12-10 (149.5 mm / 7.87 deg from the 00:23 entry); RE-SOLVED 01:11 on tags
+    # 10-13 (the arm at home hides 14/15 from here now), reprojection 0.467 px, 1.042 m from the board.
+    # CREPT by 04:50 2026-12-10 (beakers read 4-6 mm high; run_11's B -> C lip rose with the tilt).
+    # RE-SOLVED 04:50 on the 73.5 mm board (board_73p5mm.yaml, no hand scaling) at the 02:50 board pose,
+    # tags 10-13, reprojection 0.472 px: 9.6 mm / 0.38 deg from 01:11 (static_cameras_14_0450.txt).
+    # DRIFTED through the 12-10 series (A's base read 0.024 -> 0.073 by 08:52). RE-SOLVED 09:05 at the 04:50
+    # board pose, tags 10 and 12 only (11/13 no longer seen), reprojection 0.375 px: 43.6 mm / 2.85 deg
+    # from 04:50 (calib_side_20261209/static_cameras_15_0905.txt). A 2-tag solve: swings ~0.3-0.4 deg.
+    # RE-SOLVED again 10:38 (static_cameras_16_1038.txt): the 09:05 solve drifted again over run_20-25 (A's
+    # base 0.031 -> 0.073, C at the stir spot read 9 -> 19 mm short in x); tags 10/12 at 0.394 px, 9.5 mm / 0.69 deg
+    # from 09:05.
+    xyz: [0.41026, -0.29979, 0.98319]
+    quaternion: [-0.378930, 0.405927, 0.654277, 0.513378]
 
   # ----------------------------------------------------------------- side_2
   # The second standing camera. SOLVED 2026-09-28 in the same run as side_1,
@@ -267,8 +294,29 @@ transforms:
   # 19 px, under the 25 px floor): eight views, spread 0.13 mm, reprojection 0.284-0.290 px.
   # At 1280x720 the camera node needs FASTRTPS_DEFAULT_PROFILES_FILE exported in the shell
   # (the core launch resets the environment; see sdl_project memory / PN64 notes).
+  # RE-SOLVED 2026-12-09 22:2x with side_1, same view and board: re-mounted on the +y side,
+  # 0.94 m up (1451 mm and 172.1 deg from the 12-06 entry); tags 10/11/13, reprojection
+  # 0.502 px, 1.341 m from the board centre, at side_2_profile 1280x720x30.
   - name: side_2
     parent_frame: base_link
     child_frame: side_2_link
-    xyz: [0.48833, -0.44534, 0.50076]
-    quaternion: [-0.303526, 0.261302, 0.725277, 0.559971]
+    # RE-SOLVED 2026-12-09 22:5x after the author brought it closer (172 mm, 10.6 deg from the
+    # 22:2x entry) and its exposure went to 25 ms (d435_side.yaml): all six tags, reprojection
+    # 0.147 px, 1.194 m from the board (static_cameras_2.txt).
+    # RE-SOLVED 23:35 after the author tightened the creeping mount (1.79 deg off by 23:31): tags
+    # 10/11 only (C's support on the board), reprojection 0.215 px, 20.8 mm / 2.18 deg from the
+    # 22:5x entry; checked against the wrist as for side_1 above.
+    # RE-SOLVED 2026-12-10 00:23 on all six tags: reprojection 0.217 px, 8.5 mm / 0.11 deg from
+    # the 23:35 2-tag entry (static_cameras_9_6tags.txt).
+    # MOVED twice after 02:00 2026-12-10 (the AG-95 cable run; 135 mm / 12.5 deg from 01:11). RE-SOLVED
+    # 02:50 on a reprinted board, six tags, reprojection 0.179 px. That print came out 1.05x (tags 73.5 mm,
+    # the author's ruler), so the solve's translation from the board is scaled by 1.05; the board origin is
+    # where side_1 (its 01:11 entry, tags 10 and 12, same scale) puts it: (0.4051, -0.0019), z -0.0133
+    # (the table -0.0112), yaw 179.68 deg.
+    # CREPT by 04:50 (with side_1, above). RE-SOLVED 04:50 at that same board pose, tags 10-13 and 15,
+    # reprojection 0.241 px: 1.5 mm / 0.49 deg from 02:50 (static_cameras_14_0450.txt).
+    # DRIFTED with side_1 through the 12-10 series. RE-SOLVED 09:05 at the same board pose, all six tags,
+    # reprojection 0.387 px: 16.5 mm / 1.29 deg from 04:50 (static_cameras_15_0905.txt).
+    # RE-SOLVED again 10:38 with side_1, all six tags at 0.604 px, 13.7 mm / 1.29 deg from 09:05.
+    xyz: [0.12132, 0.68135, 0.79770]
+    quaternion: [0.271347, 0.372878, -0.586121, 0.666179]

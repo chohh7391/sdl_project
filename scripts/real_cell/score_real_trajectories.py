@@ -20,6 +20,8 @@ stream and the URDF:
                  range the plans the cell ran clean held beaker1 in
                  (held_posture_envelope.json, held_posture.py) by --posture-margin
 
+A top grasp (SCENE_ENV.txt SDL_TOP_GRASP names beaker: round two's move picks from above,
+2026-12-07) holds the tool axis VERTICAL instead, so its EEF check is >= 90 - --max-eef deg.
 A recording is ACCEPTED only if all hold: EEF <= --max-eef deg, rim clearance >=
 --min-rim mm, returned upright onto the box, lip error < --max-lip mm, peak tilt
 >= --min-tilt deg, and the posture inside the envelope (--no-posture skips it;
@@ -34,6 +36,15 @@ SDL_PLACE_XY.
 --export writes accepted ones as trajectory CSV + meta through export_trajectory.py
 and checks each meta names beaker, the pour target (flask, or beaker2 when
 SCENE_ENV.txt has SDL_TARGET_VESSEL=beaker2), scale and riser.
+
+--controller-pour (plan_remote passes it with --material) is for a pour the pouring
+controller makes, not the recording: the replay splices the plan's tilt out, so the
+lip error and tilt of that tilt are shown but no longer judged. What the plan still
+decides is where the pour STARTS, and the controller first aligns the vessel's lip
+over the receiver's rim from there; the align it would make is computed from its own
+config (align_at_pour_start) and a plan is ACCEPTED only if it is <= --max-align mm,
+the longest align of a real pour that delivered (author 2026-12-08). Accepted plans
+are then ranked by it, shortest first.
 
 Real-cell only: these trajectories are for the robot, not for the paper.
 """
@@ -106,6 +117,133 @@ def flange_of(env):
 #: How far inside the target's mouth radius the lip has to land. 2 mm is what
 #: the flask's long-standing 17 mm criterion leaves inside its 19 mm radius.
 LIP_MARGIN_MM = 2.0
+
+# --- a pour the pouring controller makes (--controller-pour) -----------------
+# With --material, the replay splices the recording's pour out and hands the arm
+# to the pouring controller (sdl_cell_tasks utils/pour_splice.py). The plan's own
+# tilt, which the lip error above is measured on, is never run: the controller
+# stands the vessel up, ALIGNS its lip over the perceived rim and tips it toward
+# the fingertips (liquid.tilt_about). What it takes from the plan is the pose the
+# pour starts at. So such a pour is judged by how far the controller has to move
+# the lip from there, as its lip path computes it (sdl_pour_controller
+# src/pour/lip_path.cpp, plan + build_at_height, tilt 0), from its own config.
+POUR_YAML = os.path.join(ROOT, "ros2_cell_ws", "src", "sdl_cell_bringup", "config", "real",
+                         "pouring_controller.yaml")
+#: lip_path.hpp defaults the yaml does not set.
+OUTLINE_STEP_M, HAND_STEP_M = 0.001, 0.004
+#: The longest align, as computed here, of a plan whose pour delivered on the real
+#: cell. Run 20261206-231435 seed 0 (2026-12-06, 30.29 g) computes to 83.74 mm and
+#: run 20261207-154854 seed 0 (2026-12-07, 29.95 g) to 84.84 mm (the limit is that,
+#: rounded up to the 0.1 mm the table prints); the controller
+#: logged 87.0 and 80.4 mm for them (real_A_20261206/bringup_cell_2258.log,
+#: real_A_20261207/bringup_4.log). Inset and lateral agree to 0.1 mm; the
+#: difference is all height, the rim and the jaws as the tags put them (+3.3,
+#: -4.8 mm), which no plan can know. So the limit is on this computation's own
+#: scale. The author's choice 2026-12-08: no longer than the real pours that worked.
+#: (12-07's 102.9 and 106.8 mm aligns also ran, but those pours failed later, in
+#: the tilt and on a stopped stream, so they set nothing.)
+MAX_ALIGN_MM = 84.9
+
+
+def controller_geometry(path=POUR_YAML):
+    """The pouring controller's geometry parameters (the real cell's yaml)."""
+    import yaml
+    doc = yaml.safe_load(open(path))
+    return doc["pouring_controller"]["ros__parameters"]["geometry"]
+
+
+def support_base_z(env, xy):
+    """World z of what a vessel standing at *xy* stands on: the pan, a riser, the bar, or the bench."""
+    bench = float(env.get("SDL_TABLE_Z_M", "0") or 0)
+    pan = _xy(env["SDL_SCALE_PAN_XY"]) if env.get("SDL_SCALE_PAN_XY") else None
+    if pan is not None and abs(xy[0] - pan[0]) <= PAN_HALF_M and abs(xy[1] - pan[1]) <= PAN_HALF_M:
+        return bench + float(env.get("SDL_SCALE_TOP_M", "0.092") or 0.092)
+    best = bench
+    for item in (env.get("SDL_RISERS") or "").split(";"):
+        if ":" in item:
+            cx, cy, dx, dy, h = _xy(item.split(":", 1)[1])
+            if abs(xy[0] - cx) <= dx / 2 and abs(xy[1] - cy) <= dy / 2:
+                best = max(best, bench + h)
+    return best
+
+
+def align_at_pour_start(T, axis_point, jaws_above_bottom, rim, g):
+    """(mm of lip travel the controller aligns, (inset, lateral, height) mm at the start, heading deg).
+
+    *T* is wrist3_link in the base at the plan's pour start, *axis_point* the held
+    vessel's axis at the jaws (world), *jaws_above_bottom* the plan's grasp height
+    over the vessel's bottom [m], *rim* the receiver's rim centre (world). Mirrors
+    lip_path.cpp for a fingertips tilt, with the vessel where the plan holds it
+    (the controller measures it from the tag, which on the real pours agreed with
+    the grasp to 0.1 mm) and upright (Level stands it up first).
+    """
+    import math
+    up = np.array([0.0, 0.0, 1.0])
+    R, ee = T[:3, :3], T[:3, 3]
+    closing = R @ np.asarray(g["closing_axis_in_ee"], float)
+    approach = R @ np.asarray(g["approach_axis_in_ee"], float)
+    along = np.cross(up, closing)
+    along[2] = 0.0
+    if np.linalg.norm(along) < 1e-6:
+        return None
+    along /= np.linalg.norm(along)
+    if along @ approach < 0.0:
+        along = -along
+    axis = np.cross(up, along)                       # fingertips_axis(): the tilt axis
+    if np.cross(axis, along) @ up > 0.0:
+        axis = -axis
+    y = axis / np.linalg.norm(axis)
+    x = np.cross(y, up)                              # pour frame: x toward the fingertips
+    depth = (np.asarray(axis_point[:3]) - ee) @ along
+    r, H = float(g["vessel_radius"]), float(g["vessel_height"])
+    bottom = np.array([ee[0] + depth * along[0], ee[1] + depth * along[1],
+                       axis_point[2] - jaws_above_bottom])
+    lip0 = bottom + x * r + up * H
+    Rr, gap = float(g["receiver_radius"]), float(g["lip_gap"])
+    rim = np.asarray(rim, float)
+    near_rim = rim - x * Rr
+    inset0, lateral0, height0 = (lip0 - near_rim) @ x, (lip0 - rim) @ y, lip0[2] - rim[2]
+    # The outline that must stay out of the receiver, relative to the lip, in the
+    # pour frame: the vessel's two walls and its base, and the jaws' boxes.
+    pts = []
+    n_wall = max(1, math.ceil(H / OUTLINE_STEP_M))
+    for i in range(n_wall + 1):
+        z = H * i / n_wall
+        pts += [(0.0, 0.0, z - H), (-2.0 * r, 0.0, z - H)]
+    n_base = max(1, math.ceil(2.0 * r / OUTLINE_STEP_M))
+    pts += [(-2.0 * r * i / n_base, 0.0, -H) for i in range(n_base + 1)]
+    Rv = np.stack([x, y, up], axis=1)
+    hb = list(g.get("hand_boxes") or [])
+    for k in range(0, len(hb) - 5, 6):
+        lo, hi = np.array(hb[k:k + 3], float), np.array(hb[k + 3:k + 6], float)
+        n = [max(1, math.ceil((hi[a] - lo[a]) / HAND_STEP_M)) for a in range(3)]
+        for i in range(n[0] + 1):
+            for j in range(n[1] + 1):
+                for m in range(n[2] + 1):
+                    if not (i in (0, n[0]) or j in (0, n[1]) or m in (0, n[2])):
+                        continue
+                    p = lo + (hi - lo) * np.array([i / n[0], j / n[1], m / n[2]])
+                    pts.append(tuple(Rv.T @ (R @ p + ee - lip0)))
+    lh = float(g["lip_height"])
+    height = min(max(lh if lh > 0.0 else height0, float(g["lip_clearance"])), float(g["lip_max_height"]))
+    band = Rr + gap
+
+    def inset_limit0(h):
+        lim = float(g["lip_inset"])
+        for dx, dy, dz in pts:
+            if h + dz >= gap or abs(dy) >= band:
+                continue
+            lim = min(lim, Rr - math.sqrt(band * band - dy * dy) - dx)
+        return lim
+
+    lowest = min(height0, height)
+    low = [dx for dx, _, dz in pts if lowest + dz < gap]
+    retreat = min(inset0, -gap - max(low)) if low else inset0
+    wps = [np.array(w) for w in ((inset0, lateral0, height0), (retreat, lateral0, height0),
+                                 (retreat, 0.0, height), (inset_limit0(height), 0.0, height))]
+    travel = sum(float(np.linalg.norm(b - a)) for a, b in zip(wps, wps[1:]))
+    return (travel * 1000.0, (inset0 * 1000.0, lateral0 * 1000.0, height0 * 1000.0),
+            math.degrees(math.atan2(along[1], along[0])))
 
 
 def target_mouth_radius_mm(env, target):
@@ -292,6 +430,12 @@ def main():
                          "plate has to end at (author 2026-12-06: sideways; -90 sees both side cameras)")
     ap.add_argument("--plate-tol", type=float, default=30.0, help="[deg] how far off --plate-on-pan")
     ap.add_argument("--no-plate", action="store_true", help="place step: skip the plate check")
+    ap.add_argument("--controller-pour", action="store_true",
+                    help="the pouring controller pours (plan_remote --material): judge the align it "
+                         "makes from the plan's pour start, not the plan's own lip and tilt")
+    ap.add_argument("--max-align", type=float, default=MAX_ALIGN_MM,
+                    help="[mm] --controller-pour: longest lip align accepted (default: the "
+                         "longest of the real pours that delivered)")
     ap.add_argument("--export", action="store_true")
     a = ap.parse_args()
     envelope = None if a.no_posture else held_posture.load()
@@ -304,7 +448,12 @@ def main():
     else:
         if a.max_lip is None:
             a.max_lip = target_mouth_radius_mm(env, target) - LIP_MARGIN_MM
-        print("pour target %s: lip error must stay under %.1f mm" % (target, a.max_lip))
+        if a.controller_pour:
+            print("pour target %s: poured by the pouring controller, so a plan is judged by the "
+                  "align it makes from the pour start, at most %.1f mm; the plan's own lip error "
+                  "and tilt are shown, not judged" % (target, a.max_align))
+        else:
+            print("pour target %s: lip error must stay under %.1f mm" % (target, a.max_lip))
     bench = float(env.get("SDL_TABLE_Z_M", "0") or 0)
     riser = float(env.get("SDL_BEAKER_RISER_M", "0") or 0)
     base_z = bench + riser                       # the beaker's base, world z
@@ -312,6 +461,21 @@ def main():
     print("scene: bench %+.3f m, riser %.3f m -> beaker base at z=%.3f; real beaker %.0f mm; "
           "grasp_frame at (%.3f, %.3f, %.3f) in wrist3_link"
           % (bench, riser, base_z, a.beaker_h * 1000, grasp[0], grasp[1], grasp[2]))
+    controller = a.controller_pour and not place
+    if controller:
+        geom = controller_geometry()
+        standoff = float(env.get("SDL_GRASP_STANDOFF_M", "0") or 0.0)
+        layout = {}
+        for item in (env.get("SDL_LAYOUT_XY") or "").split(";"):
+            if ":" in item:
+                k, v = item.split(":", 1)
+                layout[k.strip()] = _xy(v)[:2]
+        if target not in layout:
+            raise SystemExit("--controller-pour: SDL_LAYOUT_XY has no %s, so no rim to align to" % target)
+        rim_c = np.array([*layout[target], support_base_z(env, layout[target]) + a.beaker_h])
+        print("controller pour: rim of %s at (%.3f, %.3f, %.3f), the real beaker's %.0f mm on what it "
+              "stands on; held vessel's axis %.0f mm past the grasp frame (SDL_GRASP_STANDOFF_M)"
+              % (target, rim_c[0], rim_c[1], rim_c[2], a.beaker_h * 1000, standoff * 1000))
 
     rows = {}
     csvp = os.path.join(a.run_dir, "transfer_real.csv")
@@ -323,8 +487,9 @@ def main():
         ax = arm.fk(np.asarray(q, float))[:3, 2]
         return abs(np.degrees(np.arcsin(np.clip(ax[2] / np.linalg.norm(ax), -1, 1))))
 
-    print("\n%-5s %-7s %-9s %-10s %-9s %-9s %-7s %-8s %-7s %s"
-          % ("seed", "EEF", "EEF carry", "grasp", "rim gap", "return", "upright", "lip", "tilt", "verdict"))
+    print("\n%-5s %-7s %-9s %-10s %-9s %-9s %-7s %-8s %-7s %-9s %s"
+          % ("seed", "EEF", "EEF carry", "grasp", "rim gap", "return", "upright", "lip", "tilt",
+             "align", "verdict"))
     accepted = []
     for f in sorted(glob.glob(os.path.join(a.run_dir, "raw_seed*.json")),
                     key=lambda p: int(os.path.basename(p)[8:-5])):
@@ -370,16 +535,36 @@ def main():
         returned = r.get("placed_in_goal") == "True"
         upright = r.get("placed_upright") == "True"
         why = []
-        if not eef_carry <= a.max_eef:
+        top = "beaker" in [n.strip() for n in (env.get("SDL_TOP_GRASP") or "").split(",")]
+        if top:
+            # from above: the tool axis is to stay vertical, the whole carry long
+            eef_carry = min(carry) if carry else float("nan")
+            if not eef_carry >= 90.0 - a.max_eef:
+                why.append("EEF")
+        elif not eef_carry <= a.max_eef:
             why.append("EEF")
         if rim < a.min_rim:
             why.append("rim")
         if not (returned and upright):
             why.append("place" if place else "return")
-        if not place and not lip < a.max_lip:
+        if not place and not controller and not lip < a.max_lip:
             why.append("lip")
-        if not place and tilt < a.min_tilt:
+        if not place and not controller and tilt < a.min_tilt:
             why.append("tilt")
+        align = float("nan")
+        if controller:
+            res = None
+            if pour:
+                q0 = np.asarray(min(cmds, key=lambda c: abs(c["t"] - pour[0]))["positions"], float)
+                T0 = arm.fk(q0)
+                res = align_at_pour_start(T0, T0 @ (grasp + np.array([0.0, 0.0, standoff, 0.0])),
+                                          grasp_h / 1000.0, rim_c, geom)
+            if res is None:
+                why.append("no pour start")
+            else:
+                align = res[0]
+                if not align <= a.max_align:
+                    why.append("align")
         plate_note = ""
         if place and not a.no_plate:
             try:
@@ -399,21 +584,24 @@ def main():
         past = "posture(%s)" % " ".join("%s+%.2f" % jv for jv in posture.items()) if posture else ""
         if past and not a.posture_warn:
             why.append(past)
-        print("%-5s %5.1f°  %6.1f°   %6.1f mm %6.1f mm %6s mm %-7s %6s  %6s  %s"
+        print("%-5s %5.1f°  %6.1f°   %6.1f mm %6.1f mm %6s mm %-7s %6s  %6s  %8s  %s"
               % (seed, eef, eef_carry, grasp_h, rim, r.get("goal_err_mm", "?"),
                  "yes" if upright else "no",
                  "-" if place else "%.1f" % lip, "-" if place else "%.1f°" % tilt,
+                 "%.1f mm" % align if controller and align == align else "-",
                  (("ACCEPT" + ("  past the envelope: " + past if past else "")) if not why
                   else "reject: " + ",".join(why)) + ("  | " + plate_note if plate_note else "")))
         if not why:
-            # best first: the smallest lip error, or for a place the smallest
-            # distance from where the beaker was to go
-            key = lip if not place else float(r.get("goal_err_mm") or "inf")
+            # best first: the smallest lip error (for a controller pour the
+            # shortest align), or for a place the smallest distance from where
+            # the beaker was to go
+            key = float(r.get("goal_err_mm") or "inf") if place else align if controller else lip
             accepted.append((key, seed, f, past))
 
     accepted.sort()
     print("\naccepted %d; best first: %s" % (len(accepted), ", ".join(
-        "seed %s (%s %.1f mm%s)" % (s, "place err" if place else "lip", l, ", posture past" if past else "")
+        "seed %s (%s %.1f mm%s)" % (s, "place err" if place else "align" if controller else "lip", l,
+                                    ", posture past" if past else "")
         for l, s, _, past in accepted) or "none"))
     if any(past for *_, past in accepted):
         print("posture past the envelope accepted (--posture-warn): check each in RViz, replay step by step")
