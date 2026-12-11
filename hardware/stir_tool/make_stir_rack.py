@@ -10,12 +10,24 @@ prism mesher and STL writer:
 - column: the upper post, and at its top a beam that reaches back toward the robot and ends in a fork;
 - the two bolt together with M3 screws on a 20 mm pitch, so the fork can be set one or two steps higher.
 
-The seat (author, 2026-12-03). The rod tool (make_stir_tool.py) has a square plate under the
-cylinder that carries its washer, like the AG-95 slave's plate. The plate's flat underside rests on
-the fork's top. The rod's root sits in a U-slot: a half-circle round it on the post side, with
-parallel walls out to the beam's end. Two low stops at the beam's end stand STOP_H over the seat,
-POCKET_CLEAR past the plate's edge, so the tool cannot slide out without being lifted first. These
-are the AG-95 rack's slot, stops and clearances.
+The seat (author, 2026-12-03; keyhole 2026-12-04). The rod tool (make_stir_tool.py) has a square
+plate under the cylinder that carries its washer, like the AG-95 slave's plate, and under the plate
+its root narrows at 45 deg from r ROOT_R to r ROD_R_ROOT. The first fork, the AG-95 rack's U-slot
+(OLD_SLOT_CLEAR round the root, the plate flat on the fork's top), let the docked tool move 1.5 mm each
+way (author, 2026-12-04). Now the fork's top has a keyhole:
+- a round hole, narrower than the root by SEAT_FLOAT down its 45 deg: the root rests on the hole's
+  top edge and the plate stays SEAT_FLOAT over the fork top. The edge wraps more than half round the
+  root, so it holds x as well as y, and after the release the tool settles down the 45 deg into the
+  middle under its own weight;
+- an entry slot from the beam's end into the hole, ENTRY_CLEAR wider each side than the rod just
+  under the root: lifted by LIFT, that part of the rod is all that passes the fork while sliding.
+Two low stops at the beam's end stand STOP_H over the fork top, POCKET_CLEAR past the plate's edge,
+so the tool cannot slide out without being lifted first (the AG-95 rack's stops). The fork top is
+SEAT_FLOAT lower than the U-slot's was, so the washer face, docked, is where it was.
+
+For a column already printed with the U-slot, stir_rack_seat_insert.stl is the same keyhole as a
+horseshoe that is glued into that slot, flush with its fork top (the plate then floats SEAT_FLOAT
+over the old fork top, and the washer face docks that much higher).
 
 Pick up (undock):
 1. The empty master comes straight down onto the washer and locks.
@@ -48,7 +60,8 @@ Writes:
   at z = 0, no supports.
 - stir_rack_assembled.stl: both parts at the nominal height, in the rack frame, for the planning
   scene.
-- preview_rack.png, with --preview.
+- stir_rack_seat_insert.stl: the keyhole for a column printed with the U-slot, flat on the bed.
+- preview_rack.png and preview_seat.png, with --preview.
 """
 import argparse
 import importlib.util
@@ -69,8 +82,10 @@ def _load(name, path):
 ag = _load('make_ag95_rack', os.path.join(HERE, '..', 'ag95_rack', 'make_ag95_rack.py'))
 st = _load('make_stir_tool', os.path.join(HERE, 'make_stir_tool.py'))
 
-# --- the fork: the AG-95 rack's, for the tool's square plate --------------------------------
-SLOT_CLEAR = ag.SLOT_CLEAR    # rod root -> slot wall, each side
+# --- the fork: a keyhole for the rod's root, and the AG-95 rack's stops -----------------------
+SEAT_FLOAT = 0.5              # plate underside over the fork top, the root's 45 deg on the hole's edge
+ENTRY_CLEAR = 1.0             # rod just under the root -> entry slot wall, each side, while sliding
+SEAT_SEG = 96                 # chords on the seat hole, vertices on the circle (0.005 short at r 9.5)
 POCKET_CLEAR = ag.POCKET_CLEAR  # plate edge -> stop
 STOP_H = ag.STOP_H            # stop height above the seat (kept below the plate's top face)
 STOP_W = ag.STOP_W            # stop length along the exit
@@ -79,7 +94,11 @@ BEAM_T = 12.0                 # the beam's thickness under the seat
 POST_GAP = 4.0                # tool plate's edge -> post's inner face, at +x
 EXIT_CLEAR = 5.0              # rod past the beam's end before the next leg
 LEG_ROUND = 5.0               # approach and rise are rounded up to this [mm]
-ARC_SEG = 48                  # chords on the slot's half-circle
+ARC_SEG = 48                  # chords on the insert's half-circle
+
+# --- the insert, for a column printed with the first fork's U-slot ---------------------------
+OLD_SLOT_CLEAR = ag.SLOT_CLEAR  # that U-slot: half-circle r = root r + this, parallel walls to the beam end
+INSERT_CLEAR = 0.2            # insert's outside -> that slot's wall, each side; the glue fills it
 
 # --- placement -----------------------------------------------------------------------------
 X_PI = 29.0          # post's inner face, out from the table edge: where the printed base puts the post
@@ -137,12 +156,24 @@ def design(a):
     """Numbers and the boxes and hole of each part. Returns (d, errors, warnings)."""
     err, warn = [], []
     t = tool_numbers(a.reach)
-    seat_z = t['z_pb']                             # tool plate's underside = the fork's top, below the washer face
+    seat_z = t['z_pb'] + SEAT_FLOAT                # the fork's top, below the washer face
     reach = t['reach']
     plate = t['plate']
-    slot_r = t['root_r'] + SLOT_CLEAR              # the U-slot round the rod's root
+    cone_h = t['z_root'] - t['z_pb']               # the root's 45 deg, its height under the plate
+    seat_r = t['root_r'] - SEAT_FLOAT * (t['root_r'] - st.ROD_R_ROOT) / cone_h   # the hole the root rests on
+    entry = st.ROD_R_ROOT + ENTRY_CLEAR            # entry slot, half width
     stop_h = min(STOP_H, t['plate_t'] - 0.8)
     lift = stop_h + LIFT_CLEAR
+    if st.ROD_R_TIP > st.ROD_R_ROOT:
+        err.append('the rod widens below its root (r %g -> %g): the entry slot is sized for r %g'
+                   % (st.ROD_R_ROOT, st.ROD_R_TIP, st.ROD_R_ROOT))
+    if entry > seat_r - 0.5:
+        err.append('entry slot half width %.1f leaves the seat hole (r %.2f) no edge beside it' % (entry, seat_r))
+    wrap = 360.0 - 2.0 * math.degrees(math.asin(min(1.0, entry / seat_r)))   # the hole's edge round the root
+    slide_gap = SEAT_FLOAT + lift - cone_h         # the root's 45 deg over the fork top while sliding
+    if slide_gap < 0.5:
+        err.append('lifted %.1f, the root\'s 45 deg comes %.1f over the fork top: it would hit the entry slot'
+                   % (lift, slide_gap))
     u_end = plate / 2 + POCKET_CLEAR + STOP_W      # axis -> beam end, toward the robot
     if a.axis_out is None:
         x_pi = X_PI
@@ -154,8 +185,8 @@ def design(a):
     x_po = x_pm + ag.STUB_T                        # post, outer face
     if x_pi < ag.SPINE + 2.0:
         err.append('the post (inner face %.1f) runs into the clamp spine (%g)' % (x_pi, ag.SPINE))
-    if slot_r + 1.0 > plate / 2 - 2.0 - 3.0:
-        err.append('slot r %.1f leaves no stops beside it under a %g plate' % (slot_r, plate))
+    if entry + 1.0 > plate / 2 - 2.0 - 3.0:
+        err.append('entry slot half width %.1f leaves no stops beside it under a %g plate' % (entry, plate))
     z_top = a.tip_clear + reach - seat_z           # fork top above the table top
     hang = reach - seat_z                          # fork top -> rod tip
     slide = u_end + t['root_r'] + EXIT_CLEAR
@@ -218,7 +249,7 @@ def design(a):
         (x_a - u_end, x_pi, ay0, ay1, z_top - BEAM_T, z_top),      # beam, its top the seat
     ]
     if stop_h > 0:
-        v0, v1 = slot_r + 1.0, min(plate / 2 - 2.0, a.half_w - 1.0)
+        v0, v1 = entry + 1.0, min(plate / 2 - 2.0, a.half_w - 1.0)
         for vv in ((v0, v1), (-v1, -v0)):
             col_add.append(fork(u_end - STOP_W, u_end, vv[0], vv[1], z_top - 0.5, z_top + stop_h))
     col_cut = []
@@ -233,16 +264,32 @@ def design(a):
     if cam_gap < 10.0:
         err.append('the D435 comes within %.1f mm of the rack, docked' % cam_gap)
 
-    # the U-slot: half-circle round the rod's root on the post side, parallel walls to the beam's end
-    pts = []
-    for k in range(ARC_SEG + 1):                   # from -y round through +x to +y
-        th = math.radians(-90.0 + 180.0 * k / ARC_SEG)
-        pts.append((x_a + slot_r * math.cos(th), slot_r * math.sin(th)))
-    far = x_a - u_end - 2 * big
-    pts += [(far, slot_r), (far, -slot_r)]
-    slot = ([(round(x, 6), round(y, 6)) for x, y in pts], z_top - BEAM_T - big, z_top + stop_h + big)
+    # the keyhole: the entry slot from the beam's end to the axis, and the round seat hole
+    z_lo, z_hi = z_top - BEAM_T - big, z_top + stop_h + big
+    col_cut.append((x_a - u_end - 2 * big, x_a, -entry, entry, z_lo, z_hi))
+    hole = [(round(x_a + seat_r * math.cos(2 * math.pi * k / SEAT_SEG), 6),
+             round(seat_r * math.sin(2 * math.pi * k / SEAT_SEG), 6)) for k in range(SEAT_SEG)]
+    slot = (hole, z_lo, z_hi)
 
-    d = dict(tool=t, seat_z=seat_z, reach=reach, hang=hang, x_a=x_a, u_end=u_end, slot_r=slot_r, stop_h=stop_h,
+    # the insert: that keyhole as a horseshoe, for the first fork's U-slot (insert frame: axis at x 0,
+    # +x toward the post, z 0..BEAM_T with z BEAM_T flush with the fork top)
+    old_r = t['root_r'] + OLD_SLOT_CLEAR
+    ins_r = old_r - INSERT_CLEAR
+    if ins_r - seat_r < 1.2:
+        err.append('the insert is only %.2f thick round the seat hole' % (ins_r - seat_r))
+    phi = math.asin(entry / seat_r)                # where the entry slot's walls meet the hole
+    outline = [(-u_end, -ins_r)]
+    outline += [(ins_r * math.cos(th), ins_r * math.sin(th))
+                for th in (math.radians(-90.0 + 180.0 * k / ARC_SEG) for k in range(ARC_SEG + 1))]
+    outline += [(-u_end, ins_r), (-u_end, entry)]
+    n_in = max(8, int(round(SEAT_SEG * (2 * math.pi - 2 * phi) / (2 * math.pi))))
+    outline += [(seat_r * math.cos(th), seat_r * math.sin(th))
+                for th in (math.pi - phi - (2 * math.pi - 2 * phi) * k / n_in for k in range(n_in + 1))]
+    outline += [(-u_end, -entry)]
+    insert = [(round(x, 6), round(y, 6)) for x, y in outline]
+
+    d = dict(tool=t, seat_z=seat_z, reach=reach, hang=hang, x_a=x_a, u_end=u_end, seat_r=seat_r, entry=entry,
+             wrap=wrap, slide_gap=slide_gap, cone_h=cone_h, old_r=old_r, ins_r=ins_r, insert=insert, stop_h=stop_h,
              lift=lift, x_pi=x_pi, x_pm=x_pm, x_po=x_po, z_top=z_top, slide=slide, gap=gap, z_bot=z_bot,
              steps=steps, flange_z=flange_z, approach=approach, rise=rise, cams=cams, cam_gap=cam_gap,
              base_rows=base_rows, col_rows=col_rows, col_bot=col_bot, stub_top=stub_top,
@@ -250,17 +297,71 @@ def design(a):
     return d, err, warn
 
 
+def ear_clip(poly):
+    """Triangles of a simple CCW polygon."""
+    idx = list(range(len(poly)))
+    tris = []
+
+    def cross(o, p, q):
+        return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+
+    while len(idx) > 3:
+        for k in range(len(idx)):
+            i0, i1, i2 = idx[k - 1], idx[k], idx[(k + 1) % len(idx)]
+            a_, b_, c_ = poly[i0], poly[i1], poly[i2]
+            if cross(a_, b_, c_) <= 1e-12:
+                continue
+            if any(cross(a_, b_, poly[j]) >= -1e-12 and cross(b_, c_, poly[j]) >= -1e-12
+                   and cross(c_, a_, poly[j]) >= -1e-12 for j in idx if j not in (i0, i1, i2)):
+                continue
+            tris.append((i0, i1, i2))
+            del idx[k]
+            break
+        else:
+            raise RuntimeError('ear clipping found no ear')
+    tris.append(tuple(idx))
+    return tris
+
+
+def extrude(poly, h):
+    """A CCW polygon extruded from z 0 to h: outward-facing triangles, and whether the mesh is closed."""
+    tris = ear_clip(poly)
+    lo = [(x, y, 0.0) for x, y in poly]
+    hi = [(x, y, h) for x, y in poly]
+    out = [(hi[i], hi[j], hi[k]) for i, j, k in tris] + [(lo[i], lo[k], lo[j]) for i, j, k in tris]
+    n = len(poly)
+    for i in range(n):
+        j = (i + 1) % n
+        out += [(lo[i], lo[j], hi[j]), (lo[i], hi[j], hi[i])]
+    e = {}
+    for t in out:
+        for m in range(3):
+            k = (t[m], t[(m + 1) % 3])
+            e[k] = e.get(k, 0) + 1
+    ok = all(c == 1 and e.get((k[1], k[0]), 0) == 1 for k, c in e.items())
+    area = sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n)) / 2
+    return out, ok, area * h
+
+
 def report(a, d, info):
     slide = math.ceil(d['slide'])
     print('rod axis %.1f mm past the table edge (base x %.4f); beam end %.1f past the edge; post %.1f..%.1f'
           % (d['x_a'], ag.EDGE_X + d['x_a'] / 1000, d['x_a'] - d['u_end'], d['x_pi'], d['x_po']))
-    print('fork top (tool plate underside) %.1f above the table top (base z %.4f), %.1f below the washer face; '
-          'rod tip %.1f above the top' % (d['z_top'], ag.TABLE_Z + d['z_top'] / 1000, d['seat_z'], a.tip_clear))
+    print('fork top %.1f above the table top (base z %.4f), %.1f below the washer face (the plate %.1f over it); '
+          'rod tip %.1f above the top' % (d['z_top'], ag.TABLE_Z + d['z_top'] / 1000, d['seat_z'], SEAT_FLOAT,
+                                          a.tip_clear))
     print('washer face, docked: base z %.4f; flange face = that + flange->face (>= %g mm)'
           % (ag.TABLE_Z + (d['z_top'] + d['seat_z']) / 1000, st.F_MIN))
-    print('seat: the tool\'s %g square plate on the fork; U-slot r %.1f round the rod root (r %g); stops %.1f high, '
-          '%g past the plate\'s edge at the beam end' % (d['tool']['plate'], d['slot_r'], d['tool']['root_r'],
-                                                         d['stop_h'], POCKET_CLEAR))
+    print('seat: hole r %.2f in the fork top; the root\'s 45 deg (r %g -> %g) rests on its edge %.1f under the plate, '
+          'the %g plate %.1f over the fork top; the edge wraps %.0f deg round the root'
+          % (d['seat_r'], d['tool']['root_r'], st.ROD_R_ROOT, SEAT_FLOAT, d['tool']['plate'], SEAT_FLOAT, d['wrap']))
+    print('entry slot %.1f wide from the beam end (rod r %g under the root, %.1f each side; lifted %.1f the root\'s '
+          '45 deg is %.1f over the fork top); stops %.1f high, %g past the plate\'s edge'
+          % (2 * d['entry'], st.ROD_R_ROOT, ENTRY_CLEAR, d['lift'], d['slide_gap'], d['stop_h'], POCKET_CLEAR))
+    print('insert for a column with the U-slot (r %.1f, %.1f wide): horseshoe %.1f wide, r %.1f round the post side, '
+          '%.1f long, %g thick; %.1f round the seat hole; glued in flush with the fork top, it docks the washer face '
+          '%.1f higher' % (d['old_r'], 2 * d['old_r'], 2 * d['ins_r'], d['ins_r'], d['u_end'] + d['ins_r'], BEAM_T,
+                           d['ins_r'] - d['seat_r'], SEAT_FLOAT))
     print('heights by bolt row (shift: fork top / rod tip above the table top, rows engaged): '
           + ', '.join('%+d: %.1f / %.1f (%d)' % s for s in d['steps']))
     print('pick up: lock, up %.1f (the plate over the stops), then %.0f mm toward the robot (-x), then up %.0f'
@@ -339,7 +440,7 @@ def preview(a, d, built, path):
     ax = fig.add_subplot(2, 2, 1)
     ax.add_patch(Rectangle((-140, -a.table_t), 140, a.table_t, fc=table_c, ec='none'))
     ax.text(-135, -a.table_t / 2, 'table %.0f' % a.table_t, va='center', fontsize=8)
-    section(ax, 'y', d['slot_r'] + 3.0)
+    section(ax, 'y', d['entry'] + 3.0)
     rod(ax, d['x_a'], 0, '-', tool_c, 0.7, True)
     rod(ax, d['x_a'] - d['slide'], d['lift'], '--', ghost_c, 0.9, False)
     ax.annotate('', xy=(d['x_a'] - d['slide'], face + 45), xytext=(d['x_a'], face + 45),
@@ -349,7 +450,7 @@ def preview(a, d, built, path):
     ax.axvline(d['x_a'], color='k', lw=0.5, ls=':')
     ax.text(d['x_a'] + 3, a.tip_clear - 8, 'rod tip %.0f above the table' % a.tip_clear, fontsize=8)
     ax.set_title('section y = %.1f (through a stop); robot to the left; red dashes: master'
-                 % (d['slot_r'] + 3.0), fontsize=10)
+                 % (d['entry'] + 3.0), fontsize=10)
     ax.set_xlim(-140, d['x_po'] + 25)
     ax.set_ylim(-55, face + 60)
     ax.set_aspect('equal')
@@ -359,8 +460,8 @@ def preview(a, d, built, path):
     ax = fig.add_subplot(2, 2, 2)
     section(ax, 'y', 0.01)
     rod(ax, d['x_a'], 0, '-', tool_c, 0.7, False)
-    ax.set_title('the seat, section y = 0 (through the slot): the plate on the fork, stops at its -x edge',
-                 fontsize=10)
+    ax.set_title('the seat, section y = 0 (through the slot): the root\'s 45 deg on the hole\'s edge, the plate '
+                 '%.1f over the fork top' % SEAT_FLOAT, fontsize=10)
     ax.set_xlim(d['x_a'] - 60, d['x_po'] + 5)
     ax.set_ylim(d['z_top'] - 30, face + 15)
     ax.set_aspect('equal')
@@ -422,6 +523,92 @@ def preview(a, d, built, path):
     plt.close(fig)
 
 
+def preview_seat(a, d, path):
+    """The keyhole close up: top view, a section across the slot, and the insert in the old U-slot."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle, Polygon, Circle, Arc
+
+    t = d['tool']
+    beam_c, tool_c, plate_c = '#3b6ea8', '#d08a2e', '#e6b36a'
+    rr, r7, sr, en, ue = t['root_r'], st.ROD_R_ROOT, d['seat_r'], d['entry'], d['u_end']
+    hp = t['plate'] / 2
+    wrap_deg = d['wrap'] / 2
+    fig, axs = plt.subplots(1, 3, figsize=(17, 6.2))
+    fig.suptitle('Stir-rod fork, keyhole seat: the root\'s 45 deg rests on the hole\'s edge, the plate %.1f over the '
+                 'fork top' % SEAT_FLOAT, fontsize=12)
+
+    # top view of the new fork's end (axis at 0, robot toward -x)
+    ax = axs[0]
+    ax.add_patch(Rectangle((-ue, -a.half_w), ue + hp + POST_GAP, 2 * a.half_w, fc=beam_c, ec='none', alpha=0.85))
+    ax.add_patch(Rectangle((-ue - 1, -en), ue + 1, 2 * en, fc='white', ec='none'))
+    ax.add_patch(Circle((0, 0), sr, fc='white', ec='none'))
+    for v in (1, -1):
+        y0, y1 = sorted((v * (en + 1.0), v * min(hp - 2.0, a.half_w - 1.0)))
+        ax.add_patch(Rectangle((-ue, y0), STOP_W, y1 - y0, fc='#1f3f66', ec='none'))
+    ax.add_patch(Arc((0, 0), 2 * sr, 2 * sr, theta1=-wrap_deg, theta2=wrap_deg, ec='#c00000', lw=2.5))
+    ax.add_patch(Circle((0, 0), rr, fill=False, ec=tool_c, lw=1.2, ls='--'))
+    ax.add_patch(Circle((0, 0), r7, fill=False, ec=tool_c, lw=1.2))
+    ax.add_patch(Rectangle((-hp, -hp), 2 * hp, 2 * hp, fill=False, ec=tool_c, lw=1.0, ls=':'))
+    ax.text(0, -sr - 4.5, 'red: the hole\'s edge the root rests on (r %.2f), %.0f deg round it' % (sr, d['wrap']),
+            ha='center', fontsize=8, color='#c00000')
+    ax.text(-ue + 1, en + 1.5, 'entry slot %.0f wide' % (2 * en), fontsize=8)
+    ax.text(-ue + 0.5, -a.half_w + 1.5, 'stops', fontsize=8, color='white')
+    ax.text(rr + 1, rr - 2, 'root r %g at the plate (dashes)\nrod r %g under the 45 deg' % (rr, r7), fontsize=8,
+            color='#8a5a10')
+    ax.set_title('top view of the fork top (robot toward -x)', fontsize=10)
+    ax.set_xlim(-ue - 3, hp + POST_GAP + 2)
+    ax.set_ylim(-a.half_w - 9, a.half_w + 3)
+    ax.set_aspect('equal')
+    ax.set_xlabel('x from the rod axis [mm]')
+    ax.set_ylabel('y [mm]')
+
+    # section across the slot through the axis (plane x = axis): both edges hold the root
+    ax = axs[1]
+    for v in (1, -1):
+        x0, x1 = sorted((v * sr, v * a.half_w))
+        ax.add_patch(Rectangle((x0, -BEAM_T), x1 - x0, BEAM_T, fc=beam_c, ec='none'))
+    fl = SEAT_FLOAT
+    prof = [(hp, fl + t['plate_t']), (hp, fl), (rr, fl), (r7, fl - d['cone_h']), (r7, -BEAM_T - 4)]
+    pts = prof + [(-x, z) for x, z in reversed(prof)]
+    ax.add_patch(Polygon(pts, closed=True, fc=plate_c, ec='#8a5a10', lw=1.0, alpha=0.9))
+    for v in (1, -1):
+        ax.plot([v * sr], [0], 'o', color='#c00000', ms=6)
+    ax.annotate('', xy=(hp - 6, 0), xytext=(hp - 6, fl), arrowprops=dict(arrowstyle='<->', lw=1.0))
+    ax.text(hp - 5, fl / 2 - 1.2, '%.1f' % fl, fontsize=9)
+    ax.text(0, -BEAM_T - 7, 'below the edge the rod clears the hole; sliding in or out, only r %g passes the '
+            'entry slot (%.1f each side)' % (r7, ENTRY_CLEAR), ha='center', fontsize=8)
+    ax.text(0, fl + t['plate_t'] + 1.5, 'plate', ha='center', fontsize=9)
+    ax.set_title('section across the slot, through the axis: red = contact', fontsize=10)
+    ax.set_xlim(-a.half_w - 2, a.half_w + 2)
+    ax.set_ylim(-BEAM_T - 10, fl + t['plate_t'] + 5)
+    ax.set_aspect('equal')
+    ax.set_xlabel('y [mm]')
+    ax.set_ylabel('z from the fork top [mm]')
+
+    # the insert in the old U-slot
+    ax = axs[2]
+    ax.add_patch(Rectangle((-ue, -a.half_w), ue + hp + POST_GAP, 2 * a.half_w, fc=beam_c, ec='none', alpha=0.35))
+    old = [(-ue - 1, -d['old_r'])] + [(d['old_r'] * math.cos(math.radians(th)), d['old_r'] * math.sin(math.radians(th)))
+                                      for th in range(-90, 91, 5)] + [(-ue - 1, d['old_r'])]
+    ax.add_patch(Polygon(old, closed=True, fc='white', ec='k', lw=0.8, ls='--'))
+    ax.add_patch(Polygon(d['insert'], closed=True, fc='#7aa86a', ec='#2f5a24', lw=1.0))
+    ax.add_patch(Arc((0, 0), 2 * sr, 2 * sr, theta1=-wrap_deg, theta2=wrap_deg, ec='#c00000', lw=2.0))
+    ax.text(0, d['old_r'] + 2, 'old U-slot r %.1f (dashes); insert %.1f wide, %.1f long, %g thick'
+            % (d['old_r'], 2 * d['ins_r'], ue + d['ins_r'], BEAM_T), ha='center', fontsize=8)
+    ax.text(0, -d['old_r'] - 4, 'glued in flush with the fork top; %.1f round the hole' % (d['ins_r'] - sr),
+            ha='center', fontsize=8)
+    ax.set_title('stir_rack_seat_insert.stl (green) in a column already printed', fontsize=10)
+    ax.set_xlim(-ue - 3, hp + POST_GAP + 2)
+    ax.set_ylim(-a.half_w - 9, a.half_w + 3)
+    ax.set_aspect('equal')
+    ax.set_xlabel('x from the rod axis [mm]')
+    fig.tight_layout()
+    fig.savefig(path, dpi=100)
+    plt.close(fig)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--table-t', type=float, default=ag.TABLE_T)
@@ -457,9 +644,19 @@ def main():
         info[name] = (vol, size, ntri)
         rack += polys
     ag.write_stl(os.path.join(a.out, 'stir_rack_assembled.stl'), rack, 'stir_rack assembled, rack frame mm')
+    ins, ok, vol = extrude(d['insert'], BEAM_T)
+    if not ok:
+        sys.exit('ERROR: the insert mesh is not closed')
+    xs_ = [p[0] for t_ in ins for p in t_]
+    ys_ = [p[1] for t_ in ins for p in t_]
+    c_ = ((min(xs_) + max(xs_)) / 2, (min(ys_) + max(ys_)) / 2)
+    ins = [[(p[0] - c_[0], p[1] - c_[1], p[2]) for p in t_] for t_ in ins]
+    ntri = ag.write_stl(os.path.join(a.out, 'stir_rack_seat_insert.stl'), ins, 'stir_rack seat insert print')
+    info['insert'] = (vol, (max(xs_) - min(xs_), max(ys_) - min(ys_), BEAM_T), ntri)
     report(a, d, info)
     if a.preview:
         preview(a, d, built, os.path.join(a.out, 'preview_rack.png'))
+        preview_seat(a, d, os.path.join(a.out, 'preview_seat.png'))
 
 
 if __name__ == '__main__':
